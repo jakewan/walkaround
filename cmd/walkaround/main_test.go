@@ -23,6 +23,7 @@ func TestRun(t *testing.T) {
 		{name: "help says it checks nothing yet", args: []string{"--help"}, wantStdout: "checks nothing yet"},
 		{name: "no arguments never looks healthy", wantCode: 2, wantStderr: "no checks yet"},
 		{name: "unknown argument is named", args: []string{"--bogus"}, wantCode: 2, wantStderr: `"--bogus"`},
+		{name: "-h is not an alias", args: []string{"-h"}, wantCode: 2, wantStderr: `"-h"`},
 		{name: "extra argument is named", args: []string{"--version", "extra"}, wantCode: 2, wantStderr: `"extra"`},
 	}
 	for _, tt := range tests {

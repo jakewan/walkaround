@@ -46,7 +46,7 @@ func run(args []string, build *debug.BuildInfo, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "--version":
 		return answer(stdout, "walkaround "+version(build))
-	case "--help", "-h":
+	case "--help":
 		return answer(stdout, help)
 	}
 	return refuse(stderr, fmt.Sprintf("unknown argument %q", args[0]))
