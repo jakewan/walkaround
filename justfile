@@ -53,12 +53,12 @@ test-race:
 # Linting for one platform skips files built only for the other. Formatting is
 # checked here too, by the formatters .golangci.yml enables.
 
-# Lint, and check formatting, for each supported operating system
-lint: (lint-for "linux") (lint-for "darwin")
+# Lint, and check formatting, for every supported platform
+lint: (lint-for "linux" "amd64") (lint-for "linux" "arm64") (lint-for "darwin" "amd64") (lint-for "darwin" "arm64")
 
 [private]
-lint-for os:
-    CGO_ENABLED=0 GOOS={{ os }} golangci-lint run ./...
+lint-for os arch:
+    CGO_ENABLED=0 GOOS={{ os }} GOARCH={{ arch }} golangci-lint run ./...
 
 # Format the code
 fmt:
