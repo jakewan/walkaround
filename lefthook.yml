@@ -5,7 +5,8 @@ pre-commit:
       # The formatters .golangci.yml enables, which `just lint` also checks.
       run: golangci-lint fmt {staged_files}
       stage_fixed: true
-      skip: merge
+      skip:
+        - merge
 
 # Scripts, not commands: lefthook skips a pre-push command when it finds no
 # changed files, as when pushing a branch other than the one checked out. It
