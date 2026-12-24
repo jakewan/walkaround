@@ -1,0 +1,71 @@
+version: "2"
+
+run:
+  timeout: 5m
+  # golangci-lint takes a lock shared by every run on the machine, in any
+  # project. Without this a second run gives up after a few seconds and fails.
+  allow-serial-runners: true
+
+linters:
+  enable:
+    - depguard
+    - errcheck
+    - errorlint
+    - forbidigo
+    - govet
+    - misspell
+    - revive
+    - staticcheck
+    - unused
+
+  settings:
+    # depguard and forbidigo refuse what can start a program or open a
+    # connection without the packages TestBinaryLinksNoRefusedPackage looks for.
+    # They are a guard toward walkaround being safe to run, not proof of it:
+    # they read only this module's own source, never a dependency's, and looking
+    # up a path can reach a remote filesystem. A change that needs one of these
+    # opens the rule for one named package, never for the module.
+    depguard:
+      rules:
+        system-calls:
+          list-mode: lax
+          files:
+            - $all
+            - "!$test"
+          deny:
+            - pkg: syscall
+              desc: can start a program or open a connection
+            - pkg: golang.org/x/sys
+              desc: can start a program or open a connection
+
+    forbidigo:
+      # Match by type information, so renaming the import does not hide a call.
+      analyze-types: true
+      forbid:
+        - pattern: ^os\.StartProcess$
+          msg: walkaround starts no programs
+
+    errcheck:
+      check-blank: true
+
+    govet:
+      enable:
+        - shadow
+
+    revive:
+      rules:
+        - name: exported
+          severity: warning
+          disabled: false
+
+  exclusions:
+    rules:
+      # A test may start a program: one asks the go command what the binary links.
+      - path: _test\.go$
+        linters:
+          - forbidigo
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
