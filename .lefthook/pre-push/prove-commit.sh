@@ -13,6 +13,12 @@ while read -r local_ref local_id _remote_ref _remote_id; do
 	*) continue ;; # all zeros: this ref is being deleted, so nothing is published
 	esac
 	pushing=yes
+	# The sweep reads the message of the tag being pushed, but not of a tag
+	# inside it, which the push would publish too.
+	if git cat-file -p "$local_id" | sed '/^$/q' | grep -q '^type tag$'; then
+		echo "prove-commit: $local_ref is a tag of another tag, whose message the disclosure sweep does not read; tag the commit itself and push again" >&2
+		exit 1
+	fi
 	if [ "$(git rev-parse "$local_id^{commit}")" != "$head" ]; then
 		echo "prove-commit: $local_ref is not the commit checked out here, so its checks cannot run; check it out and push again" >&2
 		exit 1
@@ -20,9 +26,12 @@ while read -r local_ref local_id _remote_ref _remote_id; do
 done
 [ "$pushing" = yes ] || exit 0
 
-if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+# Assigned on its own line so that a failing git status stops the script. Inside
+# the test below, its empty output would pass for a clean tree.
+changes=$(git status --short --untracked-files=normal)
+if [ -n "$changes" ]; then
 	echo "prove-commit: the working tree differs from the commit being pushed, so the checks would test something else; commit, remove or ignore these, then push again:" >&2
-	git status --short --untracked-files=normal >&2
+	printf '%s\n' "$changes" >&2
 	exit 1
 fi
 

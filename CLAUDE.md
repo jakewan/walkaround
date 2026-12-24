@@ -13,9 +13,10 @@ A command-line tool that will compare a machine with a manifest, a file listing 
 ```
 cmd/walkaround/     # the binary and its tests
 .lefthook/pre-push/ # the scripts the pre-push hook runs
+internal/devtools/  # tests of those scripts
 ```
 
-Packages arrive under `internal/` when a change needs them. Do not create them speculatively.
+Other packages arrive under `internal/` when a change needs them. Do not create them speculatively.
 
 ## Build, test, lint
 
