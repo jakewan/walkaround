@@ -1,0 +1,12 @@
+# Record every tool's resolved URL and checksum in mise.lock, which is
+# committed, so every machine installs the exact bytes that were reviewed.
+# Regenerate it (`mise lock`) in the same commit as any pin change below.
+[settings]
+lockfile = true
+
+[tools]
+# Keep the `go` line in go.mod at this same version.
+go = "1.27.5"
+golangci-lint = "2.16.0"
+just = "1.59.0"
+lefthook = "2.3.2"

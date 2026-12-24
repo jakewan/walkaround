@@ -1,0 +1,33 @@
+# Without this, the installed hook lets a push through unchecked when it cannot
+# find lefthook. Run `just hooks` after changing it.
+assert_lefthook_installed: true
+
+pre-commit:
+  commands:
+    go-format:
+      glob: "**/*.go"
+      # The formatters .golangci.yml enables, which `just lint` also checks.
+      run: golangci-lint fmt {staged_files}
+      stage_fixed: true
+      skip:
+        - merge
+
+# Scripts, not commands: lefthook skips a pre-push command when it finds no
+# changed files, as can happen when pushing a branch other than the one checked
+# out. It makes no such check for a script that sets no `args`
+# (internal/run/controller/command/build_script.go). If a later lefthook did,
+# these would be skipped silently, so read that file again when moving the pin.
+#
+# Neither has a merge skip. The sweep must see every push, and a merge can break
+# what each side passed alone.
+pre-push:
+  piped: true
+  scripts:
+    "disclosure-sweep.sh":
+      priority: 1
+      runner: sh
+      use_stdin: true
+    "prove-commit.sh":
+      priority: 2
+      runner: sh
+      use_stdin: true
