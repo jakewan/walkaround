@@ -65,6 +65,11 @@ linters:
         linters:
           - forbidigo
 
+issues:
+  # By default only one finding per line is shown, which can hide a refused call
+  # behind a lesser finding beside it.
+  uniq-by-line: false
+
 formatters:
   enable:
     - gofmt
