@@ -38,13 +38,17 @@ cross-build: (build-for "linux" "amd64") (build-for "linux" "arm64") (build-for 
 build-for os arch:
     CGO_ENABLED=0 GOOS={{ os }} GOARCH={{ arch }} go build -o /dev/null ./cmd/walkaround
 
+# -count=1 stops Go replaying an earlier pass. It decides that from what the test
+# program itself reads, so it misses what TestBinaryLinksNoRefusedPackage asks
+# another program, and a file built only for another platform could go unseen.
+
 # Run the tests
 test:
-    go test ./...
+    go test -count=1 ./...
 
 # Run the tests under the race detector, as `just ci` does
 test-race:
-    go test -race ./...
+    go test -race -count=1 ./...
 
 # Linting for one platform skips files built only for the other. Formatting is
 # checked here too, by the formatters .golangci.yml enables.
@@ -80,11 +84,9 @@ tidy-check:
 vuln: (vuln-for "linux") (vuln-for "darwin")
 
 # The scanner is found before GOOS is set. `go tool` builds a tool for the
-# platform GOOS names, so a scan of the other platform could not start. The
-# first line builds it, since -n only prints where it would be.
+# platform GOOS names, so a scan of the other platform could not start.
 [private]
 vuln-for os:
-    @go tool govulncheck -version > /dev/null
     scanner=$(go tool -n govulncheck) && CGO_ENABLED=0 GOOS={{ os }} "$scanner" ./...
 
 # Sweep the tree and unpushed commits for terms in the private denylist
@@ -92,7 +94,8 @@ sweep:
     go tool sweep
 
 # Positional arguments reach the command as "$@", each quoted, so a path with
-# spaces arrives intact.
+# spaces arrives intact. Relative paths resolve from the repository root, where
+# just runs its recipes, whatever directory it is called from.
 
 # Sweep text before publishing it on GitHub
 [positional-arguments]

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run `just ci` on what is being pushed. The checks read the working tree, so
-# the push is refused unless that tree is exactly the commit being pushed.
+# the push is refused unless that commit is checked out with nothing uncommitted
+# or untracked.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 

@@ -29,4 +29,4 @@ Output that was asked for goes to stdout, and everything else to stderr, so a ca
 
 ## Documentation
 
-Exported names carry a doc comment that begins with the name. Lint enforces it.
+Exported names carry a doc comment that begins with the name. Lint enforces this outside `package main` and tests.

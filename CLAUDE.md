@@ -31,12 +31,12 @@ just install    # build and install to ~/.local/bin
 
 `just ci` in the `justfile` is the one definition of a sound change. There is no hosted CI, so a failure it misses reaches `main`. It builds and lints for Linux and macOS, but runs the tests only on the platform it is run on: run it on a Mac before merging a change that behaves differently there.
 
-A push is refused unless the working tree is exactly the commit being pushed, because the checks read the working tree.
+A push is refused unless the commit being pushed is the one checked out, with nothing uncommitted or untracked, because the checks read the working tree. Files git ignores are not looked at.
 
 ## Two guards toward being safe to run
 
 - `TestBinaryLinksNoRefusedPackage` fails if the binary links Go's packages for networking, starting programs or loading plugins.
-- The `depguard` and `forbidigo` rules in `.golangci.yml` refuse the calls that do the first two without those packages.
+- The `depguard` and `forbidigo` rules in `.golangci.yml` refuse `os.StartProcess`, `syscall` and `golang.org/x/sys`, which can do the first two without those packages.
 
 Neither proves a run is safe. A dependency can still make those calls, and looking up a path can reach a remote filesystem. When a change needs one of the refused packages, open the rule for one named package and say why there.
 

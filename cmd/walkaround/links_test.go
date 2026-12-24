@@ -16,11 +16,20 @@ import (
 // module's own source.
 var refusedPackages = []string{"net", "os/exec", "plugin"}
 
+// platforms are those `just cross-build` builds for. A file can be built for
+// only one of them, so each is asked about by itself.
+var platforms = []struct{ goos, goarch string }{
+	{"linux", "amd64"},
+	{"linux", "arm64"},
+	{"darwin", "amd64"},
+	{"darwin", "arm64"},
+}
+
 func TestBinaryLinksNoRefusedPackage(t *testing.T) {
-	for _, goos := range []string{"linux", "darwin"} {
-		t.Run(goos, func(t *testing.T) {
-			if found := refusedIn(linkedPackages(t, goos, ".")); len(found) > 0 {
-				t.Errorf("the %s binary links %v", goos, found)
+	for _, p := range platforms {
+		t.Run(p.goos+"/"+p.goarch, func(t *testing.T) {
+			if found := refusedIn(linkedPackages(t, p.goos, p.goarch, ".")); len(found) > 0 {
+				t.Errorf("the %s/%s binary links %v", p.goos, p.goarch, found)
 			}
 		})
 	}
@@ -28,16 +37,16 @@ func TestBinaryLinksNoRefusedPackage(t *testing.T) {
 
 // Without this, a query that listed nothing would pass the test above.
 func TestLinkCheckFindsRefusedPackages(t *testing.T) {
-	found := refusedIn(linkedPackages(t, "linux", "net/http", "os/exec", "plugin"))
+	found := refusedIn(linkedPackages(t, "linux", "amd64", "net/http", "os/exec", "plugin"))
 	if !slices.Equal(found, refusedPackages) {
 		t.Errorf("found %v, want %v", found, refusedPackages)
 	}
 }
 
-func linkedPackages(t *testing.T, goos string, patterns ...string) []string {
+func linkedPackages(t *testing.T, goos, goarch string, patterns ...string) []string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "go", append([]string{"list", "-deps"}, patterns...)...)
-	cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
