@@ -120,8 +120,17 @@ func (w *walk) to(ctx context.Context, path string) error {
 		if kindOf(w.at().stat) != KindDirectory {
 			return ErrMissing
 		}
+		if part == "" {
+			continue
+		}
+		if part == "." || part == ".." {
+			// The kernel asks this of every other part as it opens it.
+			if err := mayExecute(w.at().fd); err != nil {
+				return err
+			}
+		}
 		switch part {
-		case "", ".":
+		case ".":
 			continue
 		case "..":
 			if len(w.held) > 1 {
@@ -226,16 +235,23 @@ func (h *Held) Kind() Kind { return kindOf(h.stat) }
 
 // Executable reports whether this user may run it.
 func (h *Held) Executable() (bool, error) {
-	err := retry(func() error {
-		return unix.Faccessat2(h.fd, "", unix.X_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS)
-	})
-	if errors.Is(err, unix.EACCES) {
+	err := mayExecute(h.fd)
+	if errors.Is(err, ErrDenied) {
 		return false, nil
 	}
+	return err == nil, err
+}
+
+// mayExecute asks for the permission that lets this user run a file or search a
+// folder, which is one and the same.
+func mayExecute(fd int) error {
+	err := retry(func() error {
+		return unix.Faccessat2(fd, "", unix.X_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS)
+	})
 	if err != nil {
-		return false, unanswered(explain(err))
+		return unanswered(explain(err))
 	}
-	return true, nil
+	return nil
 }
 
 // Empty reports whether a directory has nothing in it.

@@ -102,6 +102,11 @@ func TestHoldSaysWhenItMayNotLook(t *testing.T) {
 	}
 	dir := mkdir(t, filepath.Join(t.TempDir(), "closed"))
 	write(t, filepath.Join(dir, "file"), "", 0o644)
+	// The kernel asks to search a folder even to stay in it or go back up.
+	beside := filepath.Dir(dir)
+	write(t, filepath.Join(beside, "tool"), "", 0o644)
+	link(t, "closed/../tool", filepath.Join(beside, "out-again"))
+	link(t, "closed/.", filepath.Join(beside, "in-place"))
 	if err := os.Chmod(dir, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +116,9 @@ func TestHoldSaysWhenItMayNotLook(t *testing.T) {
 		}
 	})
 	expectHold(t, filepath.Join(dir, "file"), 0, ErrDenied)
+	expectHold(t, filepath.Join(beside, "out-again"), 0, ErrDenied)
+	expectHold(t, filepath.Join(beside, "in-place"), 0, ErrDenied)
+	expectHold(t, dir, KindDirectory, nil)
 }
 
 func TestHoldStopsWhenCanceled(t *testing.T) {
