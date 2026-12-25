@@ -1,8 +1,8 @@
 # walkaround — Vision
 
-What walkaround is for, the decisions already made about it, and the questions still open. Read it before adding a check, a manifest field or an output format.
+What walkaround is for, the decisions already made about it, and the questions still open. Read it before changing what walkaround reads, runs, accepts or prints. A change that departs from it updates it in the same pull request.
 
-**This describes what walkaround is to become.** The [README](../README.md) says what it does today. Where a method here has not been tried yet, it says so.
+**This describes what walkaround is to become.** The [README](../README.md) says what it does today. Nothing here has been built or tried yet, and a method that needs a trial before code relies on it says so.
 
 ## Purpose
 
@@ -30,7 +30,7 @@ A health check usually starts as a shell script, and a script that grows tends t
 
 > Running it changes nothing on the machine, uses no network, and never prints environment values or file contents.
 
-One exception to "changes nothing": reading a file can update the last-read time the system keeps for it.
+One exception to "changes nothing": reading a file, listing a folder or following a link can update the last-read time the system keeps for it.
 
 **walkaround does not make this promise yet.** `--help` states each part only once something in this repository holds it.
 
@@ -39,11 +39,11 @@ What will make it true:
 - **A manifest can never name a program to run.** Otherwise the tool is only as safe as whoever wrote the manifest.
 - **Built-in checks read files and metadata where they can.** Where they cannot, they start only programs on a list compiled into the tool. The form of each command is fixed in the tool too, and changes nothing and reaches no network.
 - **Only named values in a command can vary,** such as a service name or a repository path. They come from the manifest or from what the tool reads on the machine, and the tool refuses one that the program could read as an option.
-- **Those programs start from trusted paths, with a minimal environment.** A bare name looked up on `PATH` could be a wrapper. Where one reads a repository, as `git` does, that repository's own settings must not be able to make it run something else.
-- **Finding a path stays on the machine, not only reading it.** Looking up a file or following a link can already contact a remote filesystem or trigger an automatic mount. This covers every path: the manifest itself, the paths it names, result files, and whatever a started program reads. [Staying on this machine](#staying-on-this-machine) describes how.
-- **Only ordinary files are read, up to a size limit.** A pipe or a device can hang or react when opened.
-- **A check prints only the fact it is built to report,** such as a version number, never a passage from the file it read.
-- **A parser's message is never passed on.** It can quote the line it failed on, and that line can hold a secret. The tool gives a line number at most, for the manifest too, since it can be pointed at any file. The same goes for a crash.
+- **Those programs start from trusted paths, with a minimal environment.** A bare name looked up on `PATH` could be a wrapper. Where one reads a repository, as `git` does, that repository's own settings must not be able to make it run something else. How to hold it to that needs a trial.
+- **Finding a path stays on the machine, not only reading it.** Looking up a file or following a link can already contact a remote filesystem or trigger an automatic mount. This covers every path: the manifest itself, the paths it names, result files, and whatever a started program reads. [Staying on this machine](#staying-on-this-machine) describes how for the tool's own lookups. For a started program it is an [open question](#what-can-a-started-program-reach).
+- **Only ordinary files are read, up to a size limit.** A pipe or a device can hang or react when opened, so a file is checked before it is opened, opened without waiting, and checked again once open. Anything else, or a file over the limit, is "could not tell". A systemd drop-in linked to `/dev/null`, the documented way to turn one off, counts as empty and is not opened.
+- **A check prints only the fact it is built to report,** such as a version number, never a passage from the file it read. A settings check says whether a value matches, never what it found, since some settings files hold secrets.
+- **A parser's message is never passed on.** It can quote the line it failed on, and that line can hold a secret. The tool gives a line number at most, for the manifest too, since it can be pointed at any file. A crash inside a check is caught, and its message is not shown either.
 - **No check runs a program through a version manager's shim.** Asking a tool for its version means running it, and a shim can respond by installing the version that is missing.
 - **An environment check reports whether a variable is set,** never its value.
 - **No text from a result file is ever shown.** The manifest supplies every word around its status, counts and times.
@@ -51,38 +51,38 @@ What will make it true:
 
 ### Staying on this machine
 
-**This is a design that has not been tried.** Each platform's method is to be tested against a network mount and an automatic one before a check relies on it.
+**This is a design that has not been tried.** Each platform's method is to be tested against a network mount and an automatic one before a check relies on it. The test on macOS also has to settle which name a mount is listed under when a directory has two, as `/Users` and `/System/Volumes/Data/Users` do, and whether two encodings of one accented name can hide a match. Until it does, a network mount could go unrecognized there.
 
 The tool reads the list of mounted filesystems first, then walks the path one part at a time, following links itself. Before touching each part, it finds the mounts that part is on. Only filesystem types on a fixed list of local ones pass. A network, FUSE, automatic or unlisted type stops the walk: the check reports that it could not tell, and nothing past that point is looked up.
 
 - **On Linux,** the list comes from `/proc/self/mountinfo`.
 - **On macOS,** it comes from `getfsstat`, in the mode that does not wait for each filesystem to answer.
 - **Mount names are compared ignoring case,** since a filesystem can treat two spellings as one name. Where several mounts match, or are stacked at one place, any that is not local stops the walk.
-- **On macOS, a file's contents or a folder's listing can be offloaded to iCloud,** and [Apple documents](https://developer.apple.com/documentation/technotes/tn3150-getting-ready-for-data-less-files) that looking up a file fetches any offloaded folder on the way to it. So each folder is checked for that mark before anything inside it is looked up, and the file itself before it is opened. Apple also documents a setting that makes a process refuse such downloads, which the tool should use if it can.
+- **On macOS, a file's contents or a folder's listing can be offloaded to iCloud or another sync provider,** and [Apple documents](https://developer.apple.com/documentation/technotes/tn3150-getting-ready-for-data-less-files) that looking up a file fetches any offloaded folder on the way to it. So each folder is checked for that mark before anything inside it is looked up, and the file itself before it is opened. An offloaded one is "could not tell". Apple also documents a setting that makes a process refuse such downloads, which the tool should use if it can.
 
 What this cannot see:
 
 - a mount that appears while a check is running
 - a local filesystem on a disk that is itself remote
 
-It also has a cost: a local disk that mounts itself on demand always reads as "could not tell".
+It also has a cost: a local disk that mounts itself on demand always reads as "could not tell", and a machine whose home directory is on a network or FUSE filesystem is not supported.
 
 ## Manifests
 
-A manifest is one file holding everything checked on one machine.
+A manifest is one YAML file holding everything checked on one machine. By default it is `walkaround/manifest.yml` under `$XDG_CONFIG_HOME`.
 
-- **It is refused whole or used whole.** A field, kind or value the tool does not know is an error, so an old build refuses a newer manifest instead of ignoring part of it. So is using one check name twice.
+- **It is refused whole or used whole.** A field, kind or value the tool does not know is an error, so an old build refuses a newer manifest instead of ignoring part of it. So is using one name twice, whether for two checks or for a check and a group.
 - **Each check has a name, a kind, a severity and a remedy,** and may belong to a group. The kind decides which other fields are allowed.
 - **Severity is one of three.** `fail` makes the run fail. `warn` and `info` are shown and do not.
 - **Findings can differ.** Where a check can fail in more than one way, each way can have its own severity and remedy. If the severities differ, the manifest must say which one "could not tell" takes.
-- **A check can have conditions,** such as a path existing or a program being installed. Where they are not met, it is not run. A condition that a program is installed looks where installers put programs, not at the caller's `PATH`.
+- **A check can have conditions,** such as a path existing or a program being installed. Where they are not met, it is not run. Where one cannot be determined, the check is "could not tell", so an unreadable condition never switches a check off unnoticed. A condition that a program is installed looks where installers put programs, not at the caller's `PATH`.
 
 **Everything in a manifest must be safe to paste anywhere, with two exceptions,** because the output can show any of it and output travels.
 
 - **A path can carry a label.** Some real paths hold a name that should stay private, such as a key file named after its machine. The output then shows the label in place of the path, in text and in JSON.
 - **A link's expected target is never shown,** and neither is where the link really points.
 
-The manifest itself still holds those names, so it belongs somewhere they are acceptable. Names, labels, remedies and other wording are shown as written.
+The manifest itself still holds those names, so it belongs somewhere they are acceptable. Names, labels, remedies and other wording are shown as written. Private names outside paths are an [open question](#how-does-a-manifest-name-a-private-service-or-variable).
 
 **Nothing is shared between manifests for now.** Files that include other files can be added later without changing the ones that exist. If they are, each names the files it includes, a missing file or a repeated name is an error, and nothing merges. goss, the closest existing tool, let a later file replace an earlier check of the same name in silence, which its maintainer called a footgun ([goss#743](https://github.com/goss-org/goss/issues/743)), and refused deep merging as hard to debug ([goss#392](https://github.com/goss-org/goss/issues/392)). Ansible tells new projects to avoid its own [merge setting](https://docs.ansible.com/projects/ansible/latest/reference_appendices/config.html).
 
@@ -95,25 +95,32 @@ Other ways to cover several machines were weighed and set aside:
 
 ## Output
 
-- **By default,** only what needs attention, each with its remedy, then one line counting the rest.
-- **On request,** every check in full.
-- **As JSON,** the same results in a versioned format, for agents and other tools.
+```
+walkaround check [--manifest FILE] [--all] [--json] [NAME...]
+```
+
+- **`NAME` is a check or a group.** One the manifest does not have is an error, so a typing mistake never looks like a healthy result.
+- **By default,** only what needs attention, each with its remedy, then one line counting the rest, with checks that were not run counted apart from those that passed.
+- **With `--all`,** every check in full.
+- **With `--json`,** the same results in a versioned format, for agents and other tools.
 - **"Could not tell" and "not run" are states of their own,** never shown as healthy.
 - **Severity belongs to the result,** so every reader sees the same one. Where it rises with how long a problem has existed, whatever makes the check applies that limit: the tool for a built-in, the writer for a result file.
-- **Checks run concurrently, each with a time limit,** so one that hangs is reported rather than waited on.
+- **Checks run concurrently, each with a time limit,** so one that hangs is reported rather than waited on. A check that runs out of time or crashes is "could not tell".
 
 | Exit status | Means                                                            |
 | ----------- | ---------------------------------------------------------------- |
 | 0           | Nothing at `fail` severity                                       |
 | 1           | At least one check at `fail` severity, "could not tell" included |
-| 2           | The command was used wrongly, or the manifest was refused        |
+| 2           | The command was used wrongly, or the manifest could not be used  |
 | 3           | The tool could not finish                                        |
+
+A manifest that is missing, refused, or not safe to read cannot be used.
 
 ## Result files
 
 A small versioned format: a status from a fixed list, a short code saying what was found, any counts, how the writer's own run went, when it last succeeded and when it was last tried. The manifest says where the file is, how old it may get, what the check is called, and the wording and remedy for each code and count it may carry.
 
-- **A missing, unreadable or too-old file is a problem, never silence.** This comes before anything the file says.
+- **A missing, unreadable or too-old file is a problem, never silence.** This comes before anything the file says. Its age counts from the writer's last success, so a writer that keeps failing does not look fresh, and a time in the future is a problem too.
 - **A writer's report about itself can lower a status but never raise it.** The status is what the writer measured, and how well the writer ran is a separate field. So "healthy" from a run that only partly worked is lowered.
 - **The words come from the manifest, never the file.** A code or count the manifest does not list is reported as unlisted, without repeating it, and never shows as healthy. So a writer cannot put a secret, a name or an instruction to an agent into the output. The cost is detail: the output can say that two backups are stale, and running the writer itself says which.
 - **The manifest needs the writer's conditions too.** The tool sees only that a file is missing, and has to report that. Those conditions never rest on an environment variable, since the writer and the tool can be started from different environments. What a writer covered because of its own environment, its result says by a code or a count.
@@ -152,6 +159,24 @@ Read against each project's own pages in December 2026. None was found to offer 
 Homebrew's directory usually belongs to the user, so a program there is not at a path only the system can change. Whether macOS's own `git` counts as trusted has not been checked.
 
 **What would settle it:** the first check that needs such a program, and whether its fact can be read another way.
+
+### What can a started program reach?
+
+A program such as `git` can follow paths of its own choosing, through an include in its settings for example, and walkaround cannot check those first.
+
+**What would settle it:** for each program on the list, its documentation and a trial with a repository built to mislead it.
+
+### How does a manifest name a private service or variable?
+
+A label covers a path. A service's name can hold an account name, and a variable's can hold an organization's, and both are shown as written.
+
+**What would settle it:** the first check of either kind. Letting any field that identifies something carry a label is the likely answer.
+
+### What runs the programs that write result files?
+
+Something has to run them often enough, and this tool does not.
+
+**What would settle it:** the first writer.
 
 ### What draws the results?
 
