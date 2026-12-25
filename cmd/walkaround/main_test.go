@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -20,8 +21,8 @@ func TestRun(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "version", args: []string{"--version"}, wantStdout: "walkaround v0.1.0 (commit abc123)\n"},
-		{name: "help says it checks nothing yet", args: []string{"--help"}, wantStdout: "checks nothing yet"},
-		{name: "no arguments never looks healthy", wantCode: 2, wantStderr: "no checks yet"},
+		{name: "help shows how to run a check", args: []string{"--help"}, wantStdout: "walkaround check [--manifest FILE]"},
+		{name: "no arguments never looks healthy", wantCode: 2, wantStderr: "nothing was checked"},
 		{name: "unknown argument is named", args: []string{"--bogus"}, wantCode: 2, wantStderr: `"--bogus"`},
 		{name: "-h is not an alias", args: []string{"-h"}, wantCode: 2, wantStderr: `"-h"`},
 		{name: "extra argument is named", args: []string{"--version", "extra"}, wantCode: 2, wantStderr: `"extra"`},
@@ -29,7 +30,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if code := run(tt.args, build, &stdout, &stderr); code != tt.wantCode {
+			if code := run(t.Context(), tt.args, environment{}, build, &stdout, &stderr); code != tt.wantCode {
 				t.Errorf("exit status %d, want %d", code, tt.wantCode)
 			}
 			expectOutput(t, "stdout", stdout.String(), tt.wantStdout)
@@ -48,6 +49,30 @@ func expectOutput(t *testing.T, stream, got, want string) {
 		t.Errorf("%s = %q, want it to contain %q", stream, got, want)
 	}
 }
+
+// A crash can carry whatever was being handled when it happened.
+func TestRunSurvivesACrashQuietly(t *testing.T) {
+	var stderr bytes.Buffer
+	code := run(t.Context(), []string{"--help"}, environment{}, nil, crashingWriter{}, &stderr)
+	if code != exitUnfinished || !strings.Contains(stderr.String(), "crashed") || strings.Contains(stderr.String(), "hunter2") {
+		t.Errorf("status %d, stderr %q", code, stderr.String())
+	}
+}
+
+type crashingWriter struct{}
+
+func (crashingWriter) Write([]byte) (int, error) { panic("hunter2") }
+
+func TestRunSaysWhenItCouldNotAnswer(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := run(t.Context(), []string{"--help"}, environment{}, nil, brokenWriter{}, &stderr); code != exitUnfinished {
+		t.Errorf("status %d, want %d", code, exitUnfinished)
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("closed") }
 
 func TestVersion(t *testing.T) {
 	tests := []struct {

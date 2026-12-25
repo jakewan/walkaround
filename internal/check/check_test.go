@@ -1,0 +1,96 @@
+package check
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jakewan/walkaround/internal/manifest"
+)
+
+func item(path string, severity manifest.Severity) manifest.Item {
+	return manifest.Item{Path: path, Outcomes: map[manifest.Code]manifest.Outcome{
+		manifest.Missing:      {Severity: severity, Remedy: "Get it."},
+		manifest.CouldNotTell: {Severity: severity, Remedy: "Look."},
+	}}
+}
+
+// One check that hangs or crashes must not take the others with it.
+func TestRunAnswersForEveryCheck(t *testing.T) {
+	checks := []manifest.Check{
+		{Name: "hangs", Items: []manifest.Item{item("/fine", manifest.Info), item("/hang", manifest.Warn)}},
+		{Name: "crashes", Items: []manifest.Item{item("/crash", manifest.Fail)}},
+		{Name: "passes", Items: []manifest.Item{item("/fine", manifest.Fail)}},
+	}
+	release := make(chan struct{})
+	defer close(release)
+	look := func(_ context.Context, i manifest.Item) *Finding {
+		switch i.Path {
+		case "/hang":
+			<-release
+		case "/crash":
+			panic("hunter2")
+		}
+		return nil
+	}
+
+	start := time.Now()
+	results := runEach(t.Context(), checks, 50*time.Millisecond, look)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %v", took)
+	}
+	want := []struct {
+		state    State
+		severity manifest.Severity
+		says     string
+	}{
+		{CouldNotTell, manifest.Warn, "in time"},
+		{CouldNotTell, manifest.Fail, "crashed"},
+		{OK, "", ""},
+	}
+	for i, w := range want {
+		r := results[i]
+		if r.Name != checks[i].Name || r.State != w.state || r.Severity != w.severity {
+			t.Errorf("%s: %+v, want %+v", checks[i].Name, r, w)
+		}
+		if w.says == "" {
+			continue
+		}
+		if len(r.Findings) != 1 || !strings.Contains(r.Findings[0].Says, w.says) || strings.Contains(r.Findings[0].Says, "hunter2") {
+			t.Errorf("%s: findings %+v, want one that mentions %q", r.Name, r.Findings, w.says)
+		}
+	}
+}
+
+func TestRunHandlesMoreChecksThanItRunsAtOnce(t *testing.T) {
+	checks := make([]manifest.Check, 3*atOnce)
+	for i := range checks {
+		checks[i] = manifest.Check{Name: strings.Repeat("x", i+1), Items: []manifest.Item{item("/fine", manifest.Fail)}}
+	}
+	for i, r := range runEach(t.Context(), checks, limit, func(context.Context, manifest.Item) *Finding { return nil }) {
+		if r.Name != checks[i].Name || r.State != OK {
+			t.Errorf("result %d is %+v", i, r)
+		}
+	}
+}
+
+func TestResultPutsAProblemAboveNotKnowing(t *testing.T) {
+	r := result(manifest.Check{Name: "both"}, []Finding{
+		{Code: manifest.CouldNotTell, Outcome: manifest.Outcome{Severity: manifest.Fail}},
+		{Code: manifest.Missing, Outcome: manifest.Outcome{Severity: manifest.Info}},
+	})
+	if r.State != Problem || r.Severity != manifest.Fail {
+		t.Errorf("got %+v", r)
+	}
+}
+
+func TestLookWithoutAHome(t *testing.T) {
+	for _, home := range []string{"", "relative"} {
+		i := item("~/a", manifest.Warn)
+		finding := look(t.Context(), i, home)
+		if finding == nil || finding.Code != manifest.CouldNotTell || finding.Subject != "~/a" {
+			t.Errorf("home %q: %+v", home, finding)
+		}
+	}
+}

@@ -35,12 +35,25 @@ var allowedEverywhere = map[string][]string{
 	"slices":  anything,
 	"strconv": anything,
 	"strings": anything,
+	// time can also open a time zone file.
+	"time":    {"Duration", "Second"},
+	"unicode": anything,
 }
 
 var allowedIn = map[string]map[string][]string{
 	"cmd/walkaround": {
 		"os":            {"Args", "Exit", "Getenv", "Stderr", "Stdout"},
 		"runtime/debug": {"BuildInfo", "ReadBuildInfo"},
+		"time":          {"Local", "UTC"},
+	},
+	"internal/manifest": {
+		"go.yaml.in/yaml/v3": {
+			"NewDecoder", "Node",
+			"AliasNode", "MappingNode", "ScalarNode", "SequenceNode",
+		},
+	},
+	"internal/report": {
+		"encoding/json": {"NewEncoder"},
 	},
 	"internal/localpath": {
 		"os": {"NewFile"},
@@ -166,6 +179,9 @@ func refusedUses(t *testing.T, dir, path string, source any) []string {
 			t.Fatal(err)
 		}
 		name := imported[strings.LastIndex(imported, "/")+1:]
+		if imported == "go.yaml.in/yaml/v3" {
+			name = "yaml"
+		}
 		if spec.Name != nil {
 			name = spec.Name.Name
 		}

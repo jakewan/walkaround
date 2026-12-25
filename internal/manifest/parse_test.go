@@ -1,0 +1,160 @@
+package manifest
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestParse(t *testing.T) {
+	got, err := Parse([]byte(`
+checks:
+  - name: scripts
+    group: recovery
+    kind: path
+    items:
+      - path: ~/a
+        executable: true
+      - path: /b
+        label: the key
+        severity: { missing: warn, could-not-tell: fail }
+        remedy: >
+          Look
+          here.
+      - path: /
+        not-empty: true
+    severity: fail
+    remedy:
+      missing: Get it.
+      wrong-type: Replace it.
+      not-executable: Mark it.
+      empty: Fill it.
+      could-not-tell: Look.
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Manifest{Checks: []Check{{
+		Name:  "scripts",
+		Group: "recovery",
+		Items: []Item{
+			{Path: "~/a", Type: File, Executable: true, Outcomes: map[Code]Outcome{
+				Missing: {Fail, "Get it."}, WrongType: {Fail, "Replace it."}, NotExecutable: {Fail, "Mark it."}, CouldNotTell: {Fail, "Look."},
+			}},
+			{Path: "/b", Label: "the key", Outcomes: map[Code]Outcome{
+				Missing: {Warn, "Look here."}, CouldNotTell: {Fail, "Look here."},
+			}},
+			{Path: "/", Type: Directory, NotEmpty: true, Outcomes: map[Code]Outcome{
+				Missing: {Fail, "Get it."}, WrongType: {Fail, "Replace it."}, Empty: {Fail, "Fill it."}, CouldNotTell: {Fail, "Look."},
+			}},
+		},
+	}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestCouldNotTellTakesTheOnlySeverityThereIs(t *testing.T) {
+	m, err := Parse([]byte(manifestWith("severity: { missing: warn }")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Checks[0].Items[0].Outcomes[CouldNotTell].Severity; got != Warn {
+		t.Errorf("severity %q, want %q", got, Warn)
+	}
+}
+
+// manifestWith is a sound manifest with one line put in place of the one that
+// sets the same field, or added where none does.
+func manifestWith(line string) string {
+	lines := []string{
+		"checks:",
+		"  - name: one",
+		"    kind: path",
+		"    severity: fail",
+		"    remedy: Fix it.",
+		"    items: [{ path: ~/a }]",
+	}
+	field, _, _ := strings.Cut(line, ":")
+	for i := range lines[1:] {
+		if strings.HasPrefix(lines[i+1][4:], field+":") {
+			lines[i+1] = lines[i+1][:4] + line
+			return strings.Join(lines, "\n") + "\n"
+		}
+	}
+	return strings.Join(lines, "\n") + "\n    " + line + "\n"
+}
+
+func TestParseRefuses(t *testing.T) {
+	const second = "\n  - { name: two, kind: path, severity: fail, remedy: x, items: [{ path: /a }]"
+	tests := []struct {
+		name string
+		yaml string
+		line int
+		want string
+	}{
+		{name: "nothing at all", want: "empty"},
+		{name: "broken YAML", yaml: "checks:\n  - a\n b: [", line: 2, want: "not valid YAML"},
+		{name: "a second document", yaml: manifestWith("group: g") + "---\nchecks: []\n", want: "one YAML document"},
+		{name: "something else entirely", yaml: "- a\n", line: 1, want: "set of fields"},
+		{name: "no checks", yaml: "checks: []\n", line: 1, want: "something in it"},
+		{name: "no list of checks", yaml: "{}\n", line: 1, want: "checks is missing"},
+		{name: "an unknown field", yaml: manifestWith("command: ls"), line: 7, want: "no such field"},
+		{name: "a repeated field", yaml: manifestWith("group: a") + "    group: b\n", line: 8, want: "given twice"},
+		{name: "an unknown kind", yaml: manifestWith("kind: command"), line: 3, want: "kind must be path"},
+		{name: "no name", yaml: strings.Replace(manifestWith("group: g"), "name: one", "group: h", 1), want: "given twice"},
+		{name: "a name that looks like an argument", yaml: manifestWith("name: --all"), line: 2, want: "starting with a letter"},
+		{name: "a name that is a number", yaml: manifestWith("name: 12"), line: 2, want: "must be text"},
+		{name: "a repeated name", yaml: manifestWith("group: g") + strings.Replace(second, "two", "one", 1) + " }\n", line: 9, want: "two checks"},
+		{name: "a group named after an earlier check", yaml: manifestWith("group: g") + second + ", group: one }\n", line: 9, want: "same name"},
+		{name: "a check named after an earlier group", yaml: manifestWith("group: two") + second + " }\n", line: 9, want: "same name"},
+		{name: "a check in a group of its own name", yaml: manifestWith("group: one"), line: 2, want: "same name"},
+		{name: "an anchor", yaml: manifestWith("remedy: &r Fix it."), line: 5, want: "anchors"},
+		{name: "a merge", yaml: manifestWith("<<: { group: g }"), line: 7, want: "merges"},
+		{name: "no items", yaml: manifestWith("items: []"), line: 6, want: "something in it"},
+		{name: "a relative path", yaml: manifestWith("items: [{ path: a }]"), line: 6, want: "must start with /"},
+		{name: "a path that goes back up", yaml: manifestWith("items: [{ path: ~/../a }]"), line: 6, want: `".."`},
+		{name: "a path with an empty part", yaml: manifestWith("items: [{ path: /a//b }]"), line: 6, want: "empty"},
+		{name: "a path that ends in a slash", yaml: manifestWith("items: [{ path: /a/ }]"), line: 6, want: "empty"},
+		{name: "another user's home", yaml: manifestWith("items: [{ path: ~other/a }]"), line: 6, want: "must start with /"},
+		{name: "an unknown type", yaml: manifestWith("items: [{ path: /a, type: pipe }]"), line: 6, want: "file or directory"},
+		{name: "a program that is a directory", yaml: manifestWith("items: [{ path: /a, type: directory, executable: true }]"), line: 6, want: "only for a file"},
+		{name: "a file with something in it", yaml: manifestWith("items: [{ path: /a, type: file, not-empty: true }]"), line: 6, want: "only for a directory"},
+		{name: "a program with something in it", yaml: manifestWith("items: [{ path: /a, executable: true, not-empty: true }]"), line: 6, want: "only for a directory"},
+		{name: "a flag turned off", yaml: manifestWith("items: [{ path: /a, executable: false }]"), line: 6, want: "can only be true"},
+		{name: "an unknown severity", yaml: manifestWith("severity: error"), line: 4, want: "fail or warn or info"},
+		{name: "severities that differ, with none for could-not-tell", yaml: strings.Replace(manifestWith("severity: { missing: warn, wrong-type: fail }"), "path: ~/a", "path: ~/a, type: file", 1), line: 6, want: "could-not-tell needs its own"},
+		{name: "a finding with no severity", yaml: manifestWith("severity: { could-not-tell: warn }"), line: 6, want: "missing has no severity"},
+		{name: "a finding with no remedy", yaml: manifestWith("remedy: { missing: Get it. }"), line: 6, want: "could-not-tell has no remedy"},
+		{name: "a severity for what cannot happen", yaml: manifestWith("severity: { missing: warn, empty: warn }"), line: 4, want: "nothing here can be found empty"},
+		{name: "a severity for nothing known", yaml: manifestWith("severity: { misssing: warn }"), line: 4, want: "no such field"},
+		{name: "a severity given twice", yaml: manifestWith("severity: { missing: warn, missing: fail }"), line: 4, want: "given twice"},
+		{name: "an item's severity for what cannot happen", yaml: manifestWith("items: [{ path: /a, severity: { missing: warn, empty: warn } }]"), line: 6, want: "nothing here can be found empty"},
+		{name: "an empty remedy", yaml: manifestWith(`remedy: " "`), line: 5, want: "remedy is empty"},
+		{name: "a remedy that moves the cursor", yaml: manifestWith(`remedy: "\e[2J"`), line: 5, want: "printable"},
+		{name: "a remedy that reverses what follows", yaml: manifestWith(`remedy: "\u202E"`), line: 5, want: "printable"},
+		{name: "a remedy of two lines", yaml: manifestWith(`remedy: "a\nb"`), line: 5, want: "one line"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.yaml))
+			var refusal *Error
+			if !errors.As(err, &refusal) {
+				t.Fatalf("error %v, want a refusal\n%s", err, tt.yaml)
+			}
+			if !strings.Contains(refusal.Problem, tt.want) {
+				t.Errorf("problem %q, want a mention of %q", refusal.Problem, tt.want)
+			}
+			if tt.line != 0 && refusal.Line != tt.line {
+				t.Errorf("line %d, want %d (%s)", refusal.Line, tt.line, refusal.Problem)
+			}
+		})
+	}
+}
+
+func TestSeverityOrder(t *testing.T) {
+	if Fail.Compare(Warn) >= 0 || Warn.Compare(Info) >= 0 || Info.Compare("") >= 0 || Fail.Compare(Fail) != 0 {
+		t.Error("severities are out of order")
+	}
+}
