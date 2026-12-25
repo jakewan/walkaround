@@ -138,34 +138,34 @@ func TestCheckRunsWhatItIsAsked(t *testing.T) {
 func TestCheckFindsItsManifest(t *testing.T) {
 	h := newHome(t)
 	elsewhere := h.file("elsewhere/walkaround/manifest.yml", twoChecks, 0o644)
-	run1 := func(env environment, args ...string) (int, string) {
+	checkIn := func(env environment, args ...string) (int, string) {
 		var out, errOut bytes.Buffer
 		return run(t.Context(), append([]string{"check"}, args...), env, nil, &out, &errOut), errOut.String()
 	}
 
-	if code, stderr := run1(environment{home: h.dir}); code != 2 || !strings.Contains(stderr, "the default manifest could not be read") {
+	if code, stderr := checkIn(environment{home: h.dir}); code != 2 || !strings.Contains(stderr, "the default manifest could not be read") {
 		t.Errorf("no default: status %d, %s", code, stderr)
 	}
-	if code, stderr := run1(environment{home: h.dir, config: filepath.Join(h.dir, "elsewhere")}); code != 1 {
+	if code, stderr := checkIn(environment{home: h.dir, config: filepath.Join(h.dir, "elsewhere")}); code != 1 {
 		t.Errorf("named by XDG_CONFIG_HOME: status %d, %s", code, stderr)
 	}
 	// The base directory specification says to ignore a relative one.
-	if code, stderr := run1(environment{home: h.dir, config: "elsewhere"}); code != 2 {
+	if code, stderr := checkIn(environment{home: h.dir, config: "elsewhere"}); code != 2 {
 		t.Errorf("a relative XDG_CONFIG_HOME: status %d, %s", code, stderr)
 	}
-	if code, stderr := run1(environment{}); code != 2 || !strings.Contains(stderr, "HOME") {
+	if code, stderr := checkIn(environment{}); code != 2 || !strings.Contains(stderr, "HOME") {
 		t.Errorf("no home: status %d, %s", code, stderr)
 	}
 	for _, args := range [][]string{{"--manifest", elsewhere}, {"--manifest=" + elsewhere}} {
-		if code, stderr := run1(environment{home: h.dir}, args...); code != 1 {
+		if code, stderr := checkIn(environment{home: h.dir}, args...); code != 1 {
 			t.Errorf("%v: status %d, %s", args, code, stderr)
 		}
 	}
 	t.Chdir(filepath.Join(h.dir, "elsewhere"))
-	if code, stderr := run1(environment{home: h.dir}, "--manifest", "walkaround/manifest.yml"); code != 1 {
+	if code, stderr := checkIn(environment{home: h.dir}, "--manifest", "walkaround/manifest.yml"); code != 1 {
 		t.Errorf("a relative file: status %d, %s", code, stderr)
 	}
-	if code, stdout := run1(environment{}, "--manifest", elsewhere); code != 1 {
+	if code, stdout := checkIn(environment{}, "--manifest", elsewhere); code != 1 {
 		t.Errorf("no home, manifest given: status %d, %s", code, stdout)
 	}
 }
