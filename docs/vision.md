@@ -30,7 +30,10 @@ A health check usually starts as a shell script, and a script that grows tends t
 
 > Running it changes nothing on the machine, uses no network, and never prints environment values or file contents.
 
-One exception to "changes nothing": reading a file, listing a folder or following a link can update the last-read time the system keeps for it.
+It has two limits:
+
+- **"Changes nothing" leaves out last-read times.** Reading a file, listing a folder or following a link can update the one the system keeps for it.
+- **"Uses no network" cannot cover everything.** One gap is a local filesystem on a disk that is itself remote. The system lists it as local, so the tool cannot tell. The other is a network mount placed on top of a listed local one in the instant before the tool crosses into it: the tool notices, but only once it is there.
 
 **walkaround does not make this promise yet.** `--help` states each part only once something in this repository holds it.
 
@@ -41,7 +44,7 @@ What will make it true:
 - **Only named values in a command can vary,** such as a service name or a repository path. They come from the manifest or from what the tool reads on the machine, and the tool refuses one that the program could read as an option.
 - **Those programs start from trusted paths, with a minimal environment.** A bare name looked up on `PATH` could be a wrapper. Where one reads a repository, as `git` does, that repository's own settings must not be able to make it run something else. How to hold it to that needs a trial.
 - **Finding a path stays on the machine, not only reading it.** Looking up a file or following a link can already contact a remote filesystem or trigger an automatic mount. This covers every path: the manifest itself, the paths it names, result files, and whatever a started program reads. [Staying on this machine](#staying-on-this-machine) describes how for the tool's own lookups. For a started program it is an [open question](#what-can-a-started-program-reach).
-- **Only ordinary files are read, up to a size limit.** A pipe or a device can hang or react when opened, so a file is checked before it is opened, opened without waiting, and checked again once open. Anything else, or a file over the limit, is "could not tell". A systemd drop-in linked to `/dev/null`, the documented way to turn one off, counts as empty and is not opened.
+- **Only ordinary files are read, up to a size limit.** A pipe or a device can hang or react when opened, so the tool holds on to a file and checks it before opening it, as [Staying on this machine](#staying-on-this-machine) describes, and opens it without waiting. Anything else, or a file over the limit, is "could not tell". A systemd drop-in linked to `/dev/null`, the documented way to turn one off, counts as empty and is not opened.
 - **A check prints only the fact it is built to report,** such as a version number, never a passage from the file it read. A settings check says whether a value matches, never what it found, since some settings files hold secrets.
 - **A parser's message is never passed on.** It can quote the line it failed on, and that line can hold a secret. The tool gives a line number at most, for the manifest too, since it can be pointed at any file. A crash inside a check is caught, and its message is not shown either.
 - **Every error is in the tool's own words.** A system's error can carry a path, and the default manifest's path is built from an environment variable. So the tool says "the default manifest could not be opened", never where it looked. This and every other rule about what may be shown holds for text, JSON and error output alike.
@@ -57,17 +60,14 @@ What will make it true:
 
 The tool reads the list of mounted filesystems first, then walks the path one part at a time, following links itself. Before touching each part, it finds the mounts that part is on. Only filesystem types on a fixed list of local ones pass. A network, FUSE, automatic or unlisted type stops the walk: the check reports that it could not tell, and nothing past that point is looked up.
 
-- **On Linux,** the list comes from `/proc/self/mountinfo`.
-- **On macOS,** it comes from `getfsstat`, in the mode that does not wait for each filesystem to answer.
+**It holds on to what it has checked.** Looking a name up a second time can find something else: a filesystem mounted since the list was read, or a device put where a file was. So the tool keeps hold of each folder, looks up the next part only from there, and opens the very file it checked.
+
+- **On Linux,** the list comes from `/proc/self/mountinfo`. `O_PATH` holds a file or folder without opening it, and `openat2` with `RESOLVE_NO_XDEV` refuses to cross into another mount, so the tool crosses only where the list shows a local one, and checks that what it reached is the mount it expected. A kernel without these makes every path "could not tell".
+- **On macOS,** it comes from `getfsstat`, in the mode that does not wait for each filesystem to answer. Whether macOS has an equal way to hold a file or folder is for its trial to settle. If it has none, the gap joins the promise's limits before the first check there.
 - **Mount names are compared ignoring case,** since a filesystem can treat two spellings as one name. Where several mounts match, or are stacked at one place, any that is not local stops the walk.
 - **On macOS, a file's contents or a folder's listing can be offloaded to iCloud or another sync provider,** and [Apple documents](https://developer.apple.com/documentation/technotes/tn3150-getting-ready-for-data-less-files) that looking up a file fetches any offloaded folder on the way to it. So each folder is checked for that mark before anything inside it is looked up, and the file itself before it is opened. An offloaded one is "could not tell". Apple also documents a setting that makes a process refuse such downloads, which the tool should use if it can.
 
-What this cannot see:
-
-- a mount that appears while a check is running
-- a local filesystem on a disk that is itself remote
-
-It also has a cost: a local disk that mounts itself on demand always reads as "could not tell", and a machine whose home directory is on a network or FUSE filesystem is not supported.
+This has a cost: a local disk that mounts itself on demand always reads as "could not tell", and a machine whose home directory is on a network or FUSE filesystem is not supported.
 
 ## Manifests
 
