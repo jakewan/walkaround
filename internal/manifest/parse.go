@@ -121,6 +121,9 @@ func parseCheck(node *yaml.Node) (Check, error) {
 	if err = f.refuseImpossible(nil); err != nil {
 		return Check{}, err
 	}
+	if err = f.refuseUnreadable(); err != nil {
+		return Check{}, err
+	}
 	possible := map[Code]bool{}
 	for _, entry := range list {
 		item, err := parseItem(entry, f)
@@ -378,6 +381,28 @@ func (f fields) refuseImpossible(possible map[Code]bool) error {
 		for _, code := range codes {
 			if each.has(string(code)) && possible != nil && !possible[code] {
 				return refuse(each.values[string(code)], "nothing here can be found %s", code)
+			}
+		}
+	}
+	return nil
+}
+
+// refuseUnreadable refuses a severity or remedy with a value that means
+// nothing, even where every item has its own and so none would read it.
+func (f fields) refuseUnreadable() error {
+	for _, code := range codes {
+		if f.has("severity") {
+			if source := f.forCode("severity", code); source.has("severity") {
+				if _, err := choice(source, "severity", severities...); err != nil {
+					return err
+				}
+			}
+		}
+		if f.has("remedy") {
+			if source := f.forCode("remedy", code); source.has("remedy") {
+				if _, err := source.text("remedy"); err != nil {
+					return err
+				}
 			}
 		}
 	}

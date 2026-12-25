@@ -86,6 +86,12 @@ func manifestWith(line string) string {
 	return strings.Join(lines, "\n") + "\n    " + line + "\n"
 }
 
+// unused is manifestWith where the only item has a severity and remedy of its
+// own, so nothing reads the check's.
+func unused(line string) string {
+	return strings.Replace(manifestWith(line), "path: ~/a", "path: ~/a, severity: warn, remedy: x", 1)
+}
+
 func TestParseRefuses(t *testing.T) {
 	const second = "\n  - { name: two, kind: path, severity: fail, remedy: x, items: [{ path: /a }]"
 	tests := []struct {
@@ -131,6 +137,9 @@ func TestParseRefuses(t *testing.T) {
 		{name: "a severity for nothing known", yaml: manifestWith("severity: { misssing: warn }"), line: 4, want: "no such field"},
 		{name: "a severity given twice", yaml: manifestWith("severity: { missing: warn, missing: fail }"), line: 4, want: "given twice"},
 		{name: "an item's severity for what cannot happen", yaml: manifestWith("items: [{ path: /a, severity: { missing: warn, empty: warn } }]"), line: 6, want: "nothing here can be found empty"},
+		{name: "a check's severity that no item uses", yaml: unused("severity: fial"), line: 4, want: "fail or warn or info"},
+		{name: "a check's remedy that no item uses", yaml: unused("remedy: 5"), line: 5, want: "must be text"},
+		{name: "one of a check's severities that no item uses", yaml: unused("severity: { missing: fial }"), line: 4, want: "fail or warn or info"},
 		{name: "an empty remedy", yaml: manifestWith(`remedy: " "`), line: 5, want: "remedy is empty"},
 		{name: "a remedy that moves the cursor", yaml: manifestWith(`remedy: "\e[2J"`), line: 5, want: "printable"},
 		{name: "a remedy that reverses what follows", yaml: manifestWith(`remedy: "\u202E"`), line: 5, want: "printable"},
