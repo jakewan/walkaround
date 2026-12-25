@@ -6,6 +6,8 @@ Before a flight, a pilot walks around the aircraft with a checklist: look at eve
 
 **It checks nothing yet.** The project is at its very start: what exists is the tooling the rest will be built on.
 
+[docs/vision.md](docs/vision.md) describes what it is to become, what will make it safe to run, and what is still open.
+
 ## Development
 
 Tool versions are managed by [mise](https://mise.jdx.dev/), and tasks run through [just](https://github.com/casey/just):
