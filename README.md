@@ -61,7 +61,7 @@ Either can be one value, or one for each thing that can be found: `missing`, `wr
 
 Yes, whatever the manifest says: it changes nothing, uses no network, starts no program, and never prints environment values or file contents. `walkaround --help` states that promise with its limits, and [docs/vision.md](docs/vision.md) says what holds it, what walkaround is to become, and what is still open.
 
-A path on a filesystem that is not known to be local is reported as "could not be checked" and never looked up. That covers network shares and FUSE, and also overlay, so it cannot check much inside most containers.
+A path on a filesystem that is not known to be local is reported as "could not be checked" and never looked up. That covers network shares and FUSE, and also overlay. Where the root itself is an overlay, as in most containers, walkaround refuses the manifest and checks nothing.
 
 ## Development
 
