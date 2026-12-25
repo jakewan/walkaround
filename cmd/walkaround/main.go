@@ -50,9 +50,10 @@ program, and never prints environment values or file contents. A manifest cannot
 name a program to run. Two limits:
   - Reading a file, listing a folder or following a link can update the
     last-read time the system keeps for it.
-  - It looks only where the system says a filesystem is local. It cannot see that
-    a local filesystem is on a remote disk, or stop a network share from being
-    mounted in the instant before it crosses into a local one.
+  - Apart from opening / and /proc to learn what is mounted, it looks only where
+    the system says a filesystem is local. It cannot see that a local filesystem
+    is on a remote disk, or stop a network share from being mounted in the
+    instant before it crosses into a local one.
 What it prints is its own findings plus names, paths, labels and remedies from
 the manifest, so the manifest's author decides whether those are safe to share.
 
@@ -65,8 +66,8 @@ type environment struct {
 }
 
 func main() {
-	// The YAML library reads anything shaped like a date, and Go then opens the
-	// file $TZ names to learn the local time zone.
+	// The YAML library parses anything shaped like a date, and for one with an
+	// offset Go opens the file $TZ names, to compare it with the local time zone.
 	time.Local = time.UTC
 	// Without build information the pointer is nil, which version reports.
 	build, _ := debug.ReadBuildInfo()

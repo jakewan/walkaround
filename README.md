@@ -12,35 +12,35 @@ Write a manifest at `~/.config/walkaround/manifest.yml`:
 
 ```yaml
 checks:
-  - name: recovery-scripts
-    group: recovery
+  - name: scripts
+    group: home
     kind: path
     items:
-      - path: ~/scripts/restart-display
+      - path: ~/bin/back-up-photos
         executable: true
-      - path: ~/scripts/reset-audio
+      - path: ~/bin/sort-scans
         executable: true
         severity: { missing: warn, wrong-type: fail, not-executable: fail, could-not-tell: fail }
     severity: fail
     remedy: Link the scripts into place, and mark them executable.
 ```
 
-Then run it:
+Then run it. Here the first script is missing:
 
 ```console
 $ walkaround check
-FAIL  recovery-scripts
-      ~/scripts/restart-display is missing
+FAIL  scripts
+      ~/bin/back-up-photos is missing
       → Link the scripts into place, and mark them executable.
 
-1 of 5 checks needs attention. 4 passed.
+1 of 1 check needs attention.
 ```
 
 `walkaround check NAME` runs one check or group, `--all` names the ones that passed, and `--json` writes every result for a program to read. `walkaround --help` has the exit statuses.
 
 ### What an item can ask
 
-Every item has a `path`, starting with `/` or `~/`. Links are followed, and one that leads nowhere counts as missing. An item can also have:
+A check's name is made of letters, digits, `-`, `_` and `.`. Every item has a `path`, starting with `/` or `~/` and not ending in `/`. Links are followed, and one that leads nowhere counts as missing. An item can also have:
 
 | Field              | Asks that the path                       |
 | ------------------ | ---------------------------------------- |
@@ -53,7 +53,7 @@ Every item has a `path`, starting with `/` or `~/`. Links are followed, and one 
 
 ### Severity and remedy
 
-`severity` is `fail`, `warn` or `info`, and only `fail` makes the run fail. `remedy` says what to do. Set each on the check, or on an item to replace the check's.
+`severity` is `fail`, `warn` or `info`, and only `fail` makes the run fail. `remedy` says what to do. Every item needs both: set them on the check, or on an item to replace the check's.
 
 Either can be one value, or one for each thing that can be found: `missing`, `wrong-type`, `not-executable`, `empty` and `could-not-tell`. Where an item's severities differ, `could-not-tell` needs its own.
 

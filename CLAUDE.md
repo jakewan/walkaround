@@ -44,7 +44,7 @@ A push is refused unless the commit being pushed is the one checked out, with no
 ## Guards toward being safe to run
 
 - `TestBinaryLinksNoRefusedPackage` fails if the binary links Go's packages for networking, starting programs or loading plugins.
-- `TestSourceUsesOnlyWhatIsAllowed` fails if this module's own source uses a package, a file or system call, or an environment variable that is not on its list for that package. Only `internal/localpath` may touch a file.
+- `TestSourceUsesOnlyWhatIsAllowed` fails if this module's own source uses a package, a file or system call, or an environment variable that is not on its list for that package. It reads names, not effects. Only `internal/localpath` may touch a file.
 - The `depguard` and `forbidigo` rules in `.golangci.yml` refuse `os.StartProcess`, `syscall` and `golang.org/x/sys`, with one opening for `internal/localpath`.
 - `TestCheckKeepsSecrets` plants a secret wherever one could be, and fails if any output shows it. Add a case with every new thing the tool reads.
 - The tests in `internal/localpath` mount filesystems in a private namespace, to show that a lookup never leaves this machine. Where a system forbids that they fail rather than skip; `WALKAROUND_SKIP_MOUNT_TESTS=1` skips them knowingly.

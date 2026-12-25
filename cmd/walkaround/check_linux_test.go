@@ -213,7 +213,7 @@ func TestCheckKeepsSecrets(t *testing.T) {
 	manifests := map[string]string{
 		"a labeled path":           item("{path: ~/" + secret + ", label: a key}"),
 		"a link's target":          item("{path: ~/link}"),
-		"a name in a folder":       item("{path: ~/folder, type: file}"),
+		"a name in a folder":       item("{path: ~/folder, not-empty: true}") + "      - {path: ~/gone}\n",
 		"a value with no meaning":  item("{path: ~/x, type: " + secret + "}"),
 		"a field with no meaning":  item("{path: ~/x, " + secret + ": 1}"),
 		"text that is not YAML":    "password: \"" + secret + "\n",
@@ -241,8 +241,29 @@ func TestCheckKeepsSecrets(t *testing.T) {
 	}
 }
 
-// The YAML library reads anything shaped like a date, and Go then opens the
-// time zone file $TZ names. A pipe there shows it, by never answering.
+// Where the default manifest is, or where the tool was started, can say
+// something the environment was meant to keep.
+func TestCheckKeepsWhereItLookedSecret(t *testing.T) {
+	const secret = "hunter2"
+	dir := filepath.Join(t.TempDir(), secret)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, args := range [][]string{{"check"}, {"check", "--json"}, {"check", "--manifest", "gone.yml"}} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), args, environment{home: dir, config: dir}, nil, &stdout, &stderr)
+		if code != exitUsage || stderr.Len() == 0 {
+			t.Errorf("%v: status %d, stderr %q", args, code, stderr.String())
+		}
+		if strings.Contains(stdout.String()+stderr.String(), secret) {
+			t.Errorf("%v: the secret was shown:\n%s%s", args, stdout.String(), stderr.String())
+		}
+	}
+}
+
+// The YAML library parses anything shaped like a date, and for one with an
+// offset Go opens the time zone file $TZ names. A pipe there shows it, by never answering.
 func TestCheckOpensNoTimeZone(t *testing.T) {
 	h := newHome(t)
 	binary := filepath.Join(h.dir, "walkaround")
@@ -286,13 +307,13 @@ func TestReadmeExampleIsWhatHappens(t *testing.T) {
 	_, rest, _ := strings.Cut(string(readme), "```yaml\n")
 	example, rest, _ := strings.Cut(rest, "```\n")
 	_, rest, _ = strings.Cut(rest, "$ walkaround check\n")
-	shown, _, _ := strings.Cut(rest, "\n\n")
+	shown, _, _ := strings.Cut(rest, "```\n")
 
 	h := newHome(t)
 	h.manifest(example)
-	h.file("scripts/reset-audio", "", 0o755)
+	h.file("bin/sort-scans", "", 0o755)
 	code, stdout, stderr := h.check()
-	if shown == "" || code != exitFailed || !strings.HasPrefix(stdout, shown+"\n") {
+	if shown == "" || code != exitFailed || stdout != shown {
 		t.Errorf("status %d, %s\ngot:\n%s\nthe README shows:\n%s", code, stderr, stdout, shown)
 	}
 }
