@@ -23,7 +23,7 @@ A health check usually starts as a shell script, and a script that grows tends t
 - **Problems first.** The default output does not make the reader search for what is wrong.
 - **Plainly safe for people and agents.** The [safety promise](#the-safety-promise) is a property of the tool, not of the manifest it is given.
 - **It judges the machine, not the shell that started it.** Which tools are installed, at which version and from where, must not change with the caller's `PATH`, working directory, activated virtual environment or version manager settings. Only a check or condition that names an environment variable or `PATH` itself answers for the one it was started in. The caller's environment still says where the home directory and the default manifest are.
-- **A pinned tool counts as installed only at its pinned version.** Where a version manager pins a version that is not installed, the tool is missing, even if another copy runs. The result names that copy.
+- **A pinned tool counts as installed only at its pinned version.** Where a version manager pins a version that is not installed, the tool is missing, even if another copy runs. The result says which installer that copy came from, where the tool can tell.
 - **"Could not tell" counts as much as the check does.** It takes the severity the check's failure would have, so an important check cannot stop working unnoticed, and a minor one raises no false alarm.
 
 ## The safety promise
@@ -46,6 +46,7 @@ What will make it true:
 - **A parser's message is never passed on.** It can quote the line it failed on, and that line can hold a secret. The tool gives a line number at most, for the manifest too, since it can be pointed at any file. A crash inside a check is caught, and its message is not shown either.
 - **No check runs a program through a version manager's shim.** Asking a tool for its version means running it, and a shim can respond by installing the version that is missing.
 - **An environment check reports whether a variable is set,** never its value.
+- **A name found on the machine is counted, never shown,** unless the manifest already gives it. A file's name can be private, or written to mislead an agent. So a check can say that two links in a folder point outside it, and the remedy can give the command that lists them.
 - **No text from a result file is ever shown.** The manifest supplies every word around its status, counts and times.
 - **The promise is stated in `--help` and held by tests,** so nobody has to read the source to rely on it. The help also says that the output is the tool's own findings plus wording from the manifest, and that the manifest's author is responsible for that wording being safe to share.
 
@@ -69,7 +70,7 @@ It also has a cost: a local disk that mounts itself on demand always reads as "c
 
 ## Manifests
 
-A manifest is one YAML file holding everything checked on one machine. By default it is `walkaround/manifest.yml` under `$XDG_CONFIG_HOME`.
+A manifest is one YAML file holding everything checked on one machine. By default it is `walkaround/manifest.yml` under `$XDG_CONFIG_HOME`, or under `~/.config` where that is not set.
 
 - **It is refused whole or used whole.** A field, kind or value the tool does not know is an error, so an old build refuses a newer manifest instead of ignoring part of it. So is using one name twice, whether for two checks or for a check and a group.
 - **Each check has a name, a kind, a severity and a remedy,** and may belong to a group. The kind decides which other fields are allowed.
