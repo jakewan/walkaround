@@ -25,8 +25,13 @@ func Parse(data []byte) (Manifest, error) {
 	} else if err != nil {
 		return Manifest{}, &Error{Line: lineIn(err), Problem: "here or just below, this is not valid YAML"}
 	}
-	if err := decoder.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
-		return Manifest{}, &Error{Problem: "it must hold one YAML document and nothing after it"}
+	var second yaml.Node
+	if err := decoder.Decode(&second); !errors.Is(err, io.EOF) {
+		line := second.Line
+		if err != nil {
+			line = lineIn(err)
+		}
+		return Manifest{}, &Error{Line: line, Problem: "it must hold one YAML document and nothing after it"}
 	}
 	if err := refuseReferences(&document); err != nil {
 		return Manifest{}, err
@@ -294,8 +299,12 @@ func (f fields) text(field string) (string, error) {
 	if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
 		return "", refuse(value, "%s must be text; put quotes around it if it looks like something else", field)
 	}
-	// A folded or literal block ends with a line break of its own.
-	text := strings.TrimRight(value.Value, "\n")
+	text := value.Value
+	if field == "remedy" && value.Style&(yaml.FoldedStyle|yaml.LiteralStyle) != 0 {
+		// A block ends with a line break nobody typed. Anywhere else it was
+		// meant, and a path with one names another file.
+		text = strings.TrimSuffix(text, "\n")
+	}
 	if strings.TrimSpace(text) == "" {
 		return "", refuse(value, "%s is empty", field)
 	}

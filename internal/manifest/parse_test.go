@@ -102,7 +102,11 @@ func TestParseRefuses(t *testing.T) {
 	}{
 		{name: "nothing at all", want: "empty"},
 		{name: "broken YAML", yaml: "checks:\n  - a\n b: [", line: 2, want: "not valid YAML"},
-		{name: "a second document", yaml: manifestWith("group: g") + "---\nchecks: []\n", want: "one YAML document"},
+		{name: "a second document", yaml: manifestWith("group: g") + "---\nchecks: []\n", line: 8, want: "one YAML document"},
+		{name: "a second document that is not YAML", yaml: manifestWith("group: g") + "---\na: b\nc: [\n", line: 10, want: "one YAML document"},
+		{name: "a path that ends in a line break", yaml: manifestWith(`items: [{ path: "/a\n" }]`), line: 6, want: "one line"},
+		{name: "a path in a block", yaml: manifestWith("items:\n      - path: |\n          /a"), line: 7, want: "one line"},
+		{name: "a remedy that ends in a quoted line break", yaml: manifestWith(`remedy: "a\n"`), line: 5, want: "one line"},
 		{name: "something else entirely", yaml: "- a\n", line: 1, want: "set of fields"},
 		{name: "no checks", yaml: "checks: []\n", line: 1, want: "something in it"},
 		{name: "no list of checks", yaml: "{}\n", line: 1, want: "checks is missing"},

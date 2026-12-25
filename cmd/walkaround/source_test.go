@@ -50,6 +50,7 @@ var allowedIn = map[string]map[string][]string{
 	"internal/manifest": {
 		"go.yaml.in/yaml/v3": {
 			"NewDecoder", "Node",
+			"FoldedStyle", "LiteralStyle",
 			"AliasNode", "MappingNode", "ScalarNode", "SequenceNode",
 		},
 	},
