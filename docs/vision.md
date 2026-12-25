@@ -41,7 +41,7 @@ What will make it true:
 - **Only named values in a command can vary,** such as a service name or a repository path. They come from the manifest or from what the tool reads on the machine, and the tool refuses one that the program could read as an option.
 - **Those programs start from trusted paths, with a minimal environment.** A bare name looked up on `PATH` could be a wrapper. Where one reads a repository, as `git` does, that repository's own settings must not be able to make it run something else.
 - **Finding a path stays on the machine, not only reading it.** Looking up a file or following a link can already contact a remote filesystem or trigger an automatic mount. This covers every path: the manifest itself, the paths it names, result files, and whatever a started program reads. [Staying on this machine](#staying-on-this-machine) describes how.
-- **Only ordinary files are read.** A pipe or a device can hang or react when opened.
+- **Only ordinary files are read, up to a size limit.** A pipe or a device can hang or react when opened.
 - **A check prints only the fact it is built to report,** such as a version number, never a passage from the file it read.
 - **A parser's message is never passed on.** It can quote the line it failed on, and that line can hold a secret. The tool gives a line number at most, for the manifest too, since it can be pointed at any file. The same goes for a crash.
 - **No check runs a program through a version manager's shim.** Asking a tool for its version means running it, and a shim can respond by installing the version that is missing.
@@ -58,7 +58,7 @@ The tool reads the list of mounted filesystems first, then walks the path one pa
 - **On Linux,** the list comes from `/proc/self/mountinfo`.
 - **On macOS,** it comes from `getfsstat`, in the mode that does not wait for each filesystem to answer.
 - **Mount names are compared ignoring case,** since a filesystem can treat two spellings as one name. Where several mounts match, or are stacked at one place, any that is not local stops the walk.
-- **On macOS, a file's contents or a folder's listing can be offloaded to iCloud,** and [Apple documents](https://developer.apple.com/documentation/technotes/tn3150-getting-ready-for-data-less-files) that looking up a file fetches any offloaded folder on the way to it. So each folder is checked for that mark before anything inside it is looked up. Apple also documents a setting that makes a process refuse such downloads, which the tool should use if it can.
+- **On macOS, a file's contents or a folder's listing can be offloaded to iCloud,** and [Apple documents](https://developer.apple.com/documentation/technotes/tn3150-getting-ready-for-data-less-files) that looking up a file fetches any offloaded folder on the way to it. So each folder is checked for that mark before anything inside it is looked up, and the file itself before it is opened. Apple also documents a setting that makes a process refuse such downloads, which the tool should use if it can.
 
 What this cannot see:
 
@@ -84,7 +84,14 @@ A manifest is one file holding everything checked on one machine.
 
 The manifest itself still holds those names, so it belongs somewhere they are acceptable. Names, labels, remedies and other wording are shown as written.
 
-**Nothing is shared between manifests for now.** Files that include other files can be added later without changing the ones that exist. If they are, each names the files it includes, a missing file or a repeated name is an error, and nothing merges. goss, the closest existing tool, let a later file replace an earlier check of the same name in silence, which its maintainer called a footgun ([goss#743](https://github.com/goss-org/goss/issues/743)), and refused deep merging as hard to debug ([goss#392](https://github.com/goss-org/goss/issues/392)).
+**Nothing is shared between manifests for now.** Files that include other files can be added later without changing the ones that exist. If they are, each names the files it includes, a missing file or a repeated name is an error, and nothing merges. goss, the closest existing tool, let a later file replace an earlier check of the same name in silence, which its maintainer called a footgun ([goss#743](https://github.com/goss-org/goss/issues/743)), and refused deep merging as hard to debug ([goss#392](https://github.com/goss-org/goss/issues/392)). Ansible tells new projects to avoid its own [merge setting](https://docs.ansible.com/projects/ansible/latest/reference_appendices/config.html).
+
+Other ways to cover several machines were weighed and set aside:
+
+- **One file with conditions on declared labels** is the shortest, but a reader has to filter it by hand, and no part of it can live in another repository.
+- **A shared base with overrides** needs merging, and a way to remove a check.
+- **A directory of fragments** cannot tell that one is missing.
+- **Combining files in another program** leaves everyone else needing that program.
 
 ## Output
 
@@ -109,7 +116,9 @@ A small versioned format: a status from a fixed list, a short code saying what w
 - **A missing, unreadable or too-old file is a problem, never silence.** This comes before anything the file says.
 - **A writer's report about itself can lower a status but never raise it.** The status is what the writer measured, and how well the writer ran is a separate field. So "healthy" from a run that only partly worked is lowered.
 - **The words come from the manifest, never the file.** A code or count the manifest does not list is reported as unlisted, without repeating it, and never shows as healthy. So a writer cannot put a secret, a name or an instruction to an agent into the output. The cost is detail: the output can say that two backups are stale, and running the writer itself says which.
-- **The manifest needs the writer's conditions too.** The tool sees only that a file is missing, and has to report that. Those conditions never rest on an environment variable, since the writer and the tool can be started from different environments.
+- **The manifest needs the writer's conditions too.** The tool sees only that a file is missing, and has to report that. Those conditions never rest on an environment variable, since the writer and the tool can be started from different environments. What a writer covered because of its own environment, its result says by a code or a count.
+
+A result file also lets the tool report on something it must not read. A program allowed to look there does its own checking and hands over only a status and counts.
 
 The tradeoff is freshness. A result is only as recent as the last run of whatever wrote it, and something has to schedule that.
 
@@ -140,7 +149,7 @@ Read against each project's own pages in December 2026. None was found to offer 
 
 ### What counts as a trusted path on macOS?
 
-Homebrew's directory usually belongs to the user, so a program there is not at a path only the system can change.
+Homebrew's directory usually belongs to the user, so a program there is not at a path only the system can change. Whether macOS's own `git` counts as trusted has not been checked.
 
 **What would settle it:** the first check that needs such a program, and whether its fact can be read another way.
 
