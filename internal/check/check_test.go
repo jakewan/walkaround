@@ -63,6 +63,38 @@ func TestRunAnswersForEveryCheck(t *testing.T) {
 	}
 }
 
+// What was found before a check stopped is still true, and can matter more than
+// having stopped.
+func TestRunKeepsWhatItFoundBeforeStopping(t *testing.T) {
+	for _, path := range []string{"/hang", "/crash", "/slow"} {
+		t.Run(path, func(t *testing.T) {
+			first, second := item("/gone", manifest.Fail), item(path, manifest.Warn)
+			first.Outcomes[manifest.CouldNotTell] = manifest.Outcome{Severity: manifest.Warn, Remedy: "Look."}
+			release := make(chan struct{})
+			defer close(release)
+			look := func(ctx context.Context, i manifest.Item) *Finding {
+				switch i.Path {
+				case "/hang":
+					<-release
+				case "/crash":
+					panic("hunter2")
+				case "/slow":
+					// As a real lookup does, it stops when told to.
+					<-ctx.Done()
+					return &Finding{Code: manifest.CouldNotTell, Subject: i.Path, Outcome: i.Outcomes[manifest.CouldNotTell]}
+				}
+				return &Finding{Code: manifest.Missing, Subject: i.Path, Outcome: i.Outcomes[manifest.Missing]}
+			}
+			results := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{first, second}}}, 50*time.Millisecond, look)
+			r := results[0]
+			if !Failed(results) || r.State != Problem || len(r.Findings) != 2 ||
+				r.Findings[0].Subject != "/gone" || r.Findings[1].Code != manifest.CouldNotTell || r.Findings[1].Subject != "" {
+				t.Errorf("got %+v, want the missing path, then that the check stopped", r)
+			}
+		})
+	}
+}
+
 func TestRunHandlesMoreChecksThanItRunsAtOnce(t *testing.T) {
 	checks := make([]manifest.Check, 3*atOnce)
 	for i := range checks {

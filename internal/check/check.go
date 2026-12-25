@@ -87,42 +87,59 @@ func runEach(ctx context.Context, checks []manifest.Check, limit time.Duration, 
 func runOne(ctx context.Context, c manifest.Check, limit time.Duration, look looker) []Finding {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	found := make(chan []Finding, 1)
+	// Room for every finding, so that sending never waits.
+	found := make(chan Finding, len(c.Items)+1)
 	go func() {
+		defer close(found)
 		defer func() {
 			// What it crashed on can hold anything, so none of it is shown.
 			if recover() != nil {
 				found <- unfinished(c, "The check crashed.")
 			}
 		}()
-		var findings []Finding
 		for _, item := range c.Items {
-			if finding := look(ctx, item); finding != nil {
-				findings = append(findings, *finding)
+			finding := look(ctx, item)
+			if ctx.Err() != nil && (finding == nil || finding.Code == manifest.CouldNotTell) {
+				// It was told to stop, which is not an answer about the item.
+				return
+			}
+			if finding != nil {
+				found <- *finding
 			}
 		}
-		found <- findings
 	}()
-	select {
-	case findings := <-found:
-		if ctx.Err() == nil {
-			return findings
+
+	var findings []Finding
+	for {
+		select {
+		case finding, more := <-found:
+			if more {
+				findings = append(findings, finding)
+				continue
+			}
+			if ctx.Err() == nil {
+				return findings
+			}
+		case <-ctx.Done():
+			// Both can be ready at once, so take what was already found.
+			for len(found) > 0 {
+				findings = append(findings, <-found)
+			}
 		}
-	case <-ctx.Done():
+		return append(findings, unfinished(c, "The check did not finish in time."))
 	}
-	return unfinished(c, "The check did not finish in time.")
 }
 
 // unfinished takes the most severe outcome any of the check's items has for
 // not being able to tell.
-func unfinished(c manifest.Check, says string) []Finding {
+func unfinished(c manifest.Check, says string) Finding {
 	worst := c.Items[0].Outcomes[manifest.CouldNotTell]
 	for _, item := range c.Items[1:] {
 		if outcome := item.Outcomes[manifest.CouldNotTell]; outcome.Severity.Compare(worst.Severity) < 0 {
 			worst = outcome
 		}
 	}
-	return []Finding{{Code: manifest.CouldNotTell, Says: says, Outcome: worst}}
+	return Finding{Code: manifest.CouldNotTell, Says: says, Outcome: worst}
 }
 
 func result(c manifest.Check, findings []Finding) Result {
