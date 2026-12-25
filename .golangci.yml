@@ -32,11 +32,22 @@ linters:
           files:
             - $all
             - "!$test"
+            - "!**/internal/localpath/*_linux.go"
           deny:
             - pkg: syscall
               desc: can start a program or open a connection
             - pkg: golang.org/x/sys
               desc: can start a program or open a connection
+        # Holding a file without opening it, and refusing to cross into another
+        # mount, have no form in the standard library. The source guard in
+        # cmd/walkaround lists which calls this package may make.
+        safe-lookup:
+          list-mode: lax
+          files:
+            - "**/internal/localpath/*_linux.go"
+          deny:
+            - pkg: syscall
+              desc: use golang.org/x/sys/unix, whose calls here are on a list
 
     forbidigo:
       # Match by type information, so renaming the import does not hide a call.

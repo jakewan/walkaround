@@ -2,7 +2,7 @@
 
 What walkaround is for, the decisions already made about it, and the questions still open. Read it before changing what walkaround reads, runs, accepts or prints. A change that departs from it updates it in the same pull request.
 
-**This describes what walkaround is to become.** The [README](../README.md) says what it does today. Nothing here has been built or tried yet, and a method that needs a trial before code relies on it says so.
+**This describes what walkaround is to become.** The [README](../README.md) says what it does today. A method that needs a trial before code relies on it says so.
 
 ## Purpose
 
@@ -35,9 +35,7 @@ It has two limits:
 - **"Changes nothing" leaves out last-read times.** Reading a file, listing a folder or following a link can update the one the system keeps for it.
 - **"Uses no network" cannot cover everything.** One gap is a local filesystem on a disk that is itself remote. The system lists it as local, so the tool cannot tell. The other is a network mount placed on top of a listed local one in the instant before the tool crosses into it: the tool notices, but only once it is there.
 
-**walkaround does not make this promise yet.** `--help` states each part only once something in this repository holds it.
-
-What will make it true:
+`--help` makes this promise, and states each part only once something in this repository holds it. What makes it true, or will as the parts it speaks of are built:
 
 - **A manifest can never name a program to run.** Otherwise the tool is only as safe as whoever wrote the manifest.
 - **Built-in checks read files and metadata where they can.** Where they cannot, they start only programs on a list compiled into the tool. The form of each command is fixed in the tool too, and changes nothing and reaches no network.
@@ -47,32 +45,40 @@ What will make it true:
 - **Only ordinary files are read, up to a size limit.** A pipe or a device can hang or react when opened, so the tool holds on to a file and checks it before opening it, as [Staying on this machine](#staying-on-this-machine) describes, and opens it without waiting. Anything else, or a file over the limit, is "could not tell". A systemd drop-in linked to `/dev/null`, the documented way to turn one off, counts as empty and is not opened.
 - **A check prints only the fact it is built to report,** such as a version number, never a passage from the file it read. A settings check says whether a value matches, never what it found, since some settings files hold secrets.
 - **A parser's message is never passed on.** It can quote the line it failed on, and that line can hold a secret. The tool gives a line number at most, for the manifest too, since it can be pointed at any file. A crash inside a check is caught, and its message is not shown either.
-- **Every error is in the tool's own words.** A system's error can carry a path, and the default manifest's path is built from an environment variable. So the tool says "the default manifest could not be opened", never where it looked. This and every other rule about what may be shown holds for text, JSON and error output alike.
+- **Every error is in the tool's own words.** A system's error can carry a path, and the default manifest's path is built from an environment variable. So the tool says "the default manifest could not be read", never where it looked. This and every other rule about what may be shown holds for text, JSON and error output alike.
 - **No check runs a program through a version manager's shim.** Asking a tool for its version means running it, and a shim can respond by installing the version that is missing.
 - **An environment check reports whether a variable is set,** never its value.
 - **A name found on the machine is counted, never shown,** unless the manifest gives it in a field that is shown. A file's name can be private, or written to mislead an agent. So a check can say that two links in a folder point outside it, and the remedy can give the command that lists them.
 - **No text from a result file is ever shown.** The manifest supplies every word around its status, counts and times.
+- **The tool's own source is held to a list of what it may use:** which packages, which file and system calls, and which environment variables. A list of what is refused would let through a call nobody thought of. It cannot speak for a dependency, so a run is also traced when one is added or moved. That is how it was found that the YAML library parses anything shaped like a date, and that for one with an offset Go opens the time zone file `$TZ` names, which the tool now prevents.
 - **The promise is stated in `--help` and held by tests,** so nobody has to read the source to rely on it. The help also says that the output is the tool's own findings plus wording from the manifest, and that the manifest's author is responsible for that wording being safe to share.
 
 ### Staying on this machine
 
-**This is a design that has not been tried.** Each platform's method is to be tested against a network mount and an automatic one before a check relies on it. The test on macOS also has to settle which name a mount is listed under when a directory has two, as `/Users` and `/System/Volumes/Data/Users` do, and whether two encodings of one accented name can hide a match. Until it does, a network mount could go unrecognized there.
+**The Linux method has been tried, and the macOS one has not.** With a network share whose server had stopped answering, a plain lookup hung until the server came back, and walkaround answered at once without reaching it. An automatic mount nothing had used yet was still waiting afterwards. macOS needs the same trials before a check relies on its method, and they also have to settle which name a mount is listed under when a directory has two, as `/Users` and `/System/Volumes/Data/Users` do, and whether two encodings of one accented name can hide a match. Until they do, a network mount could go unrecognized there.
 
 The tool reads the list of mounted filesystems first, then walks the path one part at a time, following links itself. Before touching each part, it finds the mounts that part is on. Only filesystem types on a fixed list of local ones pass. A network, FUSE, automatic or unlisted type stops the walk: the check reports that it could not tell, and nothing past that point is looked up.
 
 **It holds on to what it has checked.** Looking a name up a second time can find something else: a filesystem mounted since the list was read, or a device put where a file was. So the tool keeps hold of each folder, looks up the next part only from there, and opens the very file it checked.
 
-- **On Linux,** the list comes from `/proc/self/mountinfo`. `O_PATH` holds a file or folder without opening it, and `openat2` with `RESOLVE_NO_XDEV` refuses to cross into another mount, so the tool crosses only where the list shows a local one, and checks that what it reached is the mount it expected. A kernel without these makes every path "could not tell".
-- **On macOS,** it comes from `getfsstat`, in the mode that does not wait for each filesystem to answer. Whether macOS has an equally safe way to hold a file or folder is for its trial to settle. Until the trial finds one, no file is opened there, the manifest included, and every path is "could not tell".
+- **On Linux,** the list comes from `/proc/self/mountinfo`. `O_PATH` holds a file or folder without opening it, and `openat2` with `RESOLVE_NO_XDEV` refuses to cross into another mount, so the tool crosses only where the list shows a local one, and then reads the list again to check that what it reached is still a local mount. The number the kernel gives a mount is not enough for that, because a new mount can take the number of one that has gone. On a kernel without these, a run refuses the manifest and checks nothing. `O_DIRECTORY` is never added while walking: in the trial `O_PATH` alone left an automatic mount waiting, and the two together set it off.
+- **On macOS,** it comes from `getfsstat`, in the mode that does not wait for each filesystem to answer. Whether macOS has an equally safe way to hold a file or folder is for its trial to settle. Until the trial finds one, no file is opened there, the manifest included, so a run refuses the manifest and checks nothing.
 - **Mount names are compared ignoring case,** since a filesystem can treat two spellings as one name. Where several mounts match, or are stacked at one place, any that is not local stops the walk.
 - **On macOS, a file's contents or a folder's listing can be offloaded to iCloud or another sync provider,** and [Apple documents](https://developer.apple.com/documentation/technotes/tn3150-getting-ready-for-data-less-files) that looking up a file fetches any offloaded folder on the way to it. So each folder is checked for that mark before anything inside it is looked up, and the file itself before it is opened. An offloaded one is "could not tell". Apple also documents a setting that makes a process refuse such downloads, which the tool should use if it can.
 
-This has a cost: a local disk that mounts itself on demand always reads as "could not tell", and a machine whose home directory is on a network or FUSE filesystem is not supported.
+Two lookups come before any of this. The tool has to open `/proc` to read the list, and it confirms that what it reached is the kernel's own. And Go's runtime reads a few kernel files under `/proc` and `/sys` as any Go program starts.
+
+This has costs:
+
+- A local disk that mounts itself on demand always reads as "could not tell".
+- A machine whose home directory is on a network or FUSE filesystem is not supported.
+- **overlay is not on the list of local types,** because its layers can be on any other filesystem. The root is checked before any path, so on a system whose root is an overlay, as in most containers, a run refuses the manifest and checks nothing. Looking at where the layers are could lift this, once someone needs it.
 
 ## Manifests
 
 A manifest is one YAML file holding everything checked on one machine. By default it is `walkaround/manifest.yml` under `$XDG_CONFIG_HOME`, or under `~/.config` where that is not set.
 
+- **Part of a manifest cannot stand for another part.** YAML's anchors, aliases and merges are refused, so a check reads the same as it runs.
 - **It is refused whole or used whole.** A field, kind or value the tool does not know is an error, so an old build refuses a newer manifest instead of ignoring part of it. So is using one name twice, whether for two checks or for a check and a group.
 - **Each check has a name, a kind, a severity and a remedy,** and may belong to a group. The kind decides which other fields are allowed.
 - **Severity is one of three.** `fail` makes the run fail. `warn` and `info` are shown and do not.
@@ -103,11 +109,11 @@ walkaround check [--manifest FILE] [--all] [--json] [NAME...]
 
 - **`NAME` is a check or a group.** One the manifest does not have is an error, so a typing mistake never looks like a healthy result.
 - **By default,** only what needs attention, each with its remedy, then one line counting the rest, with checks that were not run counted apart from those that passed.
-- **With `--all`,** every check in full.
+- **With `--all`,** the checks that passed too, by name.
 - **With `--json`,** the same results in a versioned format, for agents and other tools.
 - **"Could not tell" and "not run" are states of their own,** never shown as healthy.
-- **Severity belongs to the result,** so every reader sees the same one. Where it rises with how long a problem has existed, whatever makes the check applies that limit: the tool for a built-in, the writer for a result file.
-- **Checks run concurrently, each with a time limit,** so one that hangs is reported rather than waited on. A check that runs out of time or crashes is "could not tell".
+- **Severity belongs to the result,** so every reader sees the same one. Where it rises with how long a problem has existed, whatever makes the check applies that limit: the tool for a built-in, the writer for a result file. No check in the first stage needs that, so it arrives with the first one that does.
+- **Checks run concurrently, each with a time limit,** so one that hangs is reported rather than waited on. A check that runs out of time or crashes is "could not tell", beside anything it had already found. One stuck inside the kernel is reported on time, but can keep the program from exiting.
 
 | Exit status | Means                                                            |
 | ----------- | ---------------------------------------------------------------- |
@@ -135,7 +141,7 @@ The tradeoff is freshness. A result is only as recent as the last run of whateve
 
 Each stage is planned on its own.
 
-1. **Paths and settings in files,** with manifests, running one check or group by name, and the behavior in [Output](#output). It has three conditions: a path exists, a link has the expected target, and a directory holds at least one directory. Linux comes first, and macOS follows its own trial. Until then, every path on a Mac is "could not tell".
+1. **Paths and settings in files,** with manifests, running one check or group by name, and the behavior in [Output](#output). It has three conditions: a path exists, a link has the expected target, and a directory holds at least one directory. Linux comes first, and macOS follows its own trial. Until then, a run on a Mac refuses the manifest and checks nothing.
 2. **Everything else that only reads,** installed tools above all, and the condition that a program is installed.
 3. **Checks that start a program,** such as `systemctl`.
 4. **Result files,** once something writes them.
@@ -144,7 +150,7 @@ The number of kinds of check is what to watch. The tool is worth building only w
 
 ## Alternatives considered
 
-Read against each project's own pages in December 2026. None was found to offer a manifest that cannot run commands together with severity, remedies and result ages.
+Read against each project's own pages in December 2026, pyinfra's no further than its release page. None was found to offer a manifest that cannot run commands together with severity, remedies and result ages.
 
 - **osquery** is closest on the facts it can gather: files, systemd units, launchd, sysctl and packages, with JSON output. It does not make the safety promise by default. Its [`process_envs`](https://raw.githubusercontent.com/osquery/osquery/master/specs/posix/process_envs.table) table returns environment variables' values and its [`curl`](https://raw.githubusercontent.com/osquery/osquery/master/specs/curl.table) table makes HTTP requests, though [`--enable_tables`](https://osquery.readthedocs.io/en/stable/installation/cli-flags/) can limit it to named tables. Its checks would be SQL, and severity, remedies, problems-first output and result files would all have to be built around it.
 - **Cinc Auditor,** the free distribution of Chef InSpec, has the closest report model: an [impact on each check](https://docs.chef.io/inspec/7.3/profiles/controls/), a description that can hold the fix, single checks by name, and JSON. Its checks are Ruby code, and its `command` resource runs anything, with no documented way to turn that off.

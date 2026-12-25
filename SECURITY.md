@@ -10,4 +10,4 @@ Include what you did, what happened and what you expected. Please allow time for
 
 ## Supported versions
 
-walkaround is at its very start and has no releases, so the supported version is the current `main` branch.
+walkaround is early and has no releases, so the supported version is the current `main` branch.

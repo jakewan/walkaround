@@ -4,19 +4,23 @@ This file orients an AI agent, or a new contributor, working in this repository.
 
 ## What walkaround is
 
-A command-line tool that will compare a machine with a manifest, a file listing what to check, and show what needs attention first. It is meant for people and for AI agents, so it must be plain that running it is safe: the aim is that a run changes nothing on the machine, uses no network, and never prints environment values or file contents.
+A command-line tool that compares a machine with a manifest, a file listing what to check, and shows what needs attention first. It is meant for people and for AI agents, so it must be plain that running it is safe: a run changes nothing on the machine, uses no network, and never prints environment values or file contents.
 
-**It checks nothing yet, and that aim is not yet a promise it makes.** `--help` states a guarantee only once something here holds it.
+**It checks paths, on Linux only.** `--help` makes the safety promise, and states a guarantee only once something here holds it.
 
-**Read `docs/vision.md` before changing what walkaround reads, runs, accepts or prints.** It holds the decisions already made, the questions still open, and the safety aim in full, with its exceptions. A change that departs from it updates it in the same pull request.
+**Read `docs/vision.md` before changing what walkaround reads, runs, accepts or prints.** It holds the decisions already made, the questions still open, and the safety promise in full, with its limits. A change that departs from it updates it in the same pull request.
 
 ## Layout
 
 ```
-cmd/walkaround/     # the binary and its tests
+cmd/walkaround/     # the binary, its tests, and the guards below
 docs/vision.md      # what walkaround is to become
 .lefthook/pre-push/ # the scripts the pre-push hook runs
-internal/devtools/  # tests of those scripts
+internal/check/     # runs checks and says what they found
+internal/devtools/  # tests of the pre-push scripts
+internal/localpath/ # finds and reads files; the only package that may
+internal/manifest/  # reads the manifest, whole or not at all
+internal/report/    # writes results as text or JSON
 ```
 
 Other packages arrive under `internal/` when a change needs them. Do not create them speculatively.
@@ -37,12 +41,15 @@ just install    # build and install to ~/.local/bin
 
 A push is refused unless the commit being pushed is the one checked out, with nothing uncommitted or untracked, because the checks read the working tree. Files git ignores are not looked at.
 
-## Two guards toward being safe to run
+## Guards toward being safe to run
 
 - `TestBinaryLinksNoRefusedPackage` fails if the binary links Go's packages for networking, starting programs or loading plugins.
-- The `depguard` and `forbidigo` rules in `.golangci.yml` refuse `os.StartProcess`, `syscall` and `golang.org/x/sys`, which can do the first two without those packages.
+- `TestSourceUsesOnlyWhatIsAllowed` fails if this module's own source uses a package, a file or system call, or an environment variable that is not on its list for that package. It reads names, not effects. Only `internal/localpath` may touch a file.
+- The `depguard` and `forbidigo` rules in `.golangci.yml` refuse `os.StartProcess`, `syscall` and `golang.org/x/sys`, with one opening for `internal/localpath`.
+- `TestCheckKeepsSecrets` plants a secret wherever one could be, and fails if any output shows it. Add a case with every new thing the tool reads.
+- The tests in `internal/localpath` mount filesystems in a private namespace, to show that a lookup never leaves this machine. Where a system forbids that they fail rather than skip; `WALKAROUND_SKIP_MOUNT_TESTS=1` skips them knowingly.
 
-Neither proves a run is safe. A dependency can still make those calls, and looking up a path can reach a remote filesystem. When a change needs one of the refused packages, open the rule for one named package and say why there.
+None proves a run is safe, because a dependency can still make those calls. After adding or moving one, trace a run with `strace -f` and read every file it opens. When a change needs something refused, open it for one named package and say why there.
 
 ## Development approach
 
