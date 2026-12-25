@@ -4,9 +4,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -141,4 +144,42 @@ func TestHoldNoticesAMountThatAppears(t *testing.T) {
 			mountOn(t, unlisted, listed)
 		}
 	}}, 0, ErrNotLocal)
+}
+
+// The kernel gives a new mount the number of one that has gone, so the number
+// alone does not show that the mount reached is the one that was listed.
+func TestHoldNoticesAMountThatTookANumber(t *testing.T) {
+	if !inPrivateMounts(t) {
+		return
+	}
+	id := func(path string) uint64 {
+		var stat unix.Statx_t
+		if err := unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_MNT_ID, &stat); err != nil {
+			t.Fatal(err)
+		}
+		return stat.Mnt_id
+	}
+	dir := t.TempDir()
+	// Another program can take the number first, so try more than once.
+	for try := range 20 {
+		path := mkdir(t, filepath.Join(dir, strconv.Itoa(try)))
+		if err := syscall.Mount("none", path, "tmpfs", 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		before, after := id(path), uint64(0)
+		expectHoldWith(t, path, hooks{beforeCross: func(place string) {
+			if place != path {
+				return
+			}
+			if err := syscall.Unmount(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			mountOn(t, unlisted, path)
+			after = id(path)
+		}}, 0, ErrNotLocal)
+		if before == after {
+			return
+		}
+	}
+	t.Error("no mount took the number of another, so this showed nothing")
 }

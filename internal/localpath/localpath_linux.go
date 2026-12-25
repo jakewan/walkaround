@@ -3,8 +3,6 @@ package localpath
 import (
 	"context"
 	"errors"
-	"io"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +13,8 @@ import (
 const (
 	// maxLinks is the kernel's own limit on links in one lookup.
 	maxLinks = 40
+	// readSize is how much is read at a time.
+	readSize = 32 << 10
 	// maxMountList bounds the mount list, which has no size to check first.
 	maxMountList = 16 << 20
 )
@@ -42,6 +42,7 @@ type place struct {
 }
 
 type walk struct {
+	proc   *proc
 	mounts []mount
 	hooks  hooks
 	// held runs from the root to the part reached, so ".." goes back to a
@@ -80,6 +81,7 @@ func holdWith(ctx context.Context, path string, h hooks) (*Held, error) {
 			p.close()
 		}
 	}()
+	w.proc = p
 	if w.mounts, err = p.mounts(); err != nil {
 		return nil, err
 	}
@@ -189,14 +191,29 @@ func (w *walk) step(name string) (place, error) {
 		return place{}, err
 	}
 	stat, err := statOf(fd)
-	if err == nil && crossed && !slices.ContainsFunc(listed, func(m mount) bool { return m.id == stat.Mnt_id }) {
-		err = ErrNotLocal
+	if err == nil && crossed {
+		err = w.confirm(full, stat.Mnt_id)
 	}
 	if err != nil {
 		closeFD(fd)
 		return place{}, err
 	}
 	return place{fd: fd, name: full, stat: stat}, nil
+}
+
+// confirm checks the mount just reached against a new list, because the kernel
+// gives a mount the number of one that has gone. While the mount is held, its
+// number can't pass to another.
+func (w *walk) confirm(full string, id uint64) error {
+	mounts, err := w.proc.mounts()
+	if err != nil {
+		return err
+	}
+	listed := mountsAt(mounts, full)
+	if !allLocal(listed) || !slices.ContainsFunc(listed, func(m mount) bool { return m.id == id }) {
+		return ErrNotLocal
+	}
+	return nil
 }
 
 // Close lets go of it.
@@ -228,18 +245,21 @@ func (h *Held) Empty() (bool, error) {
 	if err != nil {
 		return false, unanswered(err)
 	}
-	dir := os.NewFile(uintptr(fd), "")
-	_, err = dir.Readdirnames(1)
-	if closeErr := dir.Close(); closeErr != nil {
-		return false, ErrUnexpected
+	defer closeFD(fd)
+	buf := make([]byte, readSize)
+	for {
+		n, err := read(func() (int, error) { return unix.ReadDirent(fd, buf) })
+		if err != nil {
+			return false, err
+		}
+		if n == 0 {
+			return true, nil
+		}
+		// The folder's entries for itself and its parent are not counted.
+		if _, count, _ := unix.ParseDirent(buf[:n], 1, nil); count > 0 {
+			return false, nil
+		}
 	}
-	if errors.Is(err, io.EOF) {
-		return true, nil
-	}
-	if err != nil {
-		return false, ErrUnexpected
-	}
-	return false, nil
 }
 
 // Read returns a file's contents, refusing one larger than limit bytes.
@@ -378,15 +398,36 @@ func readLink(fd int) (string, error) {
 
 // readAll reads at most limit bytes and closes fd.
 func readAll(fd int, limit int64) ([]byte, error) {
-	file := os.NewFile(uintptr(fd), "")
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if closeErr := file.Close(); err != nil || closeErr != nil {
-		return nil, ErrUnexpected
+	defer closeFD(fd)
+	var data []byte
+	buf := make([]byte, readSize)
+	for {
+		n, err := read(func() (int, error) { return unix.Read(fd, buf) })
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return data, nil
+		}
+		data = append(data, buf[:n]...)
+		if int64(len(data)) > limit {
+			return nil, ErrTooLarge
+		}
 	}
-	if int64(len(data)) > limit {
-		return nil, ErrTooLarge
+}
+
+// read is for something already open, where any failure is unexpected.
+func read(call func() (int, error)) (int, error) {
+	n := 0
+	err := retry(func() error {
+		var readErr error
+		n, readErr = call()
+		return readErr
+	})
+	if err != nil {
+		return 0, ErrUnexpected
 	}
-	return data, nil
+	return n, nil
 }
 
 func kindOf(stat unix.Statx_t) Kind {

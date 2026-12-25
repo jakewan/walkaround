@@ -228,8 +228,10 @@ func TestWorkingDirectoryIgnoresTheEnvironment(t *testing.T) {
 
 func TestParseMounts(t *testing.T) {
 	got, err := parseMounts([]byte("36 35 98:0 /mnt1 /a\\040b\\134c rw master:1 - ext3 /dev/root rw\n" +
-		"37 35 98:0 / /plain rw - nfs4 host:/share rw\n"))
-	if err != nil || len(got) != 2 || got[0] != (mount{36, `/a b\c`, "ext3"}) || got[1] != (mount{37, "/plain", "nfs4"}) {
+		"37 35 98:0 / /plain rw - nfs4 host:/share rw\n" +
+		"38 35 98:0 /a\u00a0b /c\u00a0d rw - ext4 /dev/root rw\n"))
+	// The kernel leaves every space but the plain one as it is.
+	if err != nil || len(got) != 3 || got[2] != (mount{38, "/c\u00a0d", "ext4"}) || got[0] != (mount{36, `/a b\c`, "ext3"}) || got[1] != (mount{37, "/plain", "nfs4"}) {
 		t.Errorf("got %v, %v", got, err)
 	}
 	for _, bad := range []string{"", "nonsense\n", "x 35 98:0 / /a rw - ext4 d rw\n", "36 35 98:0 / /a rw ext4 d rw\n"} {

@@ -22,12 +22,13 @@ var anything = []string{"*"}
 // allowedEverywhere and allowedIn are what this module's own source may use. A
 // list of what is allowed fails on a call nobody thought of, where a list of
 // what is refused would let it through. It is a guard against mistakes, not
-// against someone hiding a call, and it says nothing about a dependency.
+// against someone hiding a call, and it says nothing about a dependency. It
+// reads names, so it can't see a flag written as a number, or what a method does
+// to an open file it was handed.
 //
 // Widening either is a change to the safety promise in docs/vision.md.
 var allowedEverywhere = map[string][]string{
 	"bytes":   anything,
-	"cmp":     anything,
 	"context": anything,
 	"errors":  anything,
 	"fmt":     anything,
@@ -56,9 +57,8 @@ var allowedIn = map[string]map[string][]string{
 		"encoding/json": {"NewEncoder"},
 	},
 	"internal/localpath": {
-		"os": {"NewFile"},
 		"golang.org/x/sys/unix": {
-			"Close", "Faccessat2", "Fstatfs", "Getcwd", "Openat2", "Readlinkat", "Statx",
+			"Close", "Faccessat2", "Fstatfs", "Getcwd", "Openat2", "ParseDirent", "Read", "ReadDirent", "Readlinkat", "Statx",
 			"OpenHow", "Statfs_t", "Statx_t",
 			"AT_EACCESS", "AT_EMPTY_PATH", "AT_FDCWD", "AT_NO_AUTOMOUNT",
 			"EACCES", "EINTR", "ENOENT", "ENOSYS", "ENOTDIR", "EPERM", "EXDEV",
@@ -137,6 +137,8 @@ func TestSourceGuardRefuses(t *testing.T) {
 		{name: "a system call outside localpath", dir: other, imports: `"golang.org/x/sys/unix"`, body: `unix.Close(1)`, want: "golang.org/x/sys/unix"},
 		{name: "writing from localpath", dir: lookup, imports: `"golang.org/x/sys/unix"`, body: `unix.Unlink("x")`, want: "unix.Unlink"},
 		{name: "opening for writing", dir: lookup, imports: `"golang.org/x/sys/unix"`, body: `use(unix.O_RDWR)`, want: "unix.O_RDWR"},
+		{name: "changing a file already open", dir: cmd, imports: `"os"`, body: `os.Stdout.Chmod(0)`, want: "os.Stdout.Chmod"},
+		{name: "a file whose methods can change it", dir: lookup, imports: `"os"`, body: `os.NewFile(1, "").Chmod(0)`, want: "os"},
 		{name: "another variable", dir: cmd, imports: `"os"`, body: `os.Getenv("TOKEN")`, want: "os.Getenv"},
 		{name: "a variable named elsewhere", dir: cmd, imports: `"os"`, body: `os.Getenv(name)`, want: "os.Getenv"},
 		{name: "reading variables through another name", dir: cmd, imports: `"os"`, body: `use(os.Getenv)`, want: "os.Getenv"},
@@ -211,6 +213,11 @@ func refusedUses(t *testing.T, dir, path string, source any) []string {
 				}
 			}
 		case *ast.SelectorExpr:
+			if inner, ok := node.X.(*ast.SelectorExpr); ok {
+				if from, ok := inner.X.(*ast.Ident); ok && packages[from.Name] == "os" {
+					refuse(node, "os."+inner.Sel.Name+"."+node.Sel.Name)
+				}
+			}
 			from, ok := node.X.(*ast.Ident)
 			if !ok || packages[from.Name] == "" {
 				return true

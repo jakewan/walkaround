@@ -57,8 +57,10 @@ func parseMounts(list []byte) ([]mount, error) {
 	var mounts []mount
 	for line := range bytes.Lines(list) {
 		before, after, found := strings.Cut(string(line), " - ")
-		fields, source := strings.Fields(before), strings.Fields(after)
-		if !found || len(fields) < 6 || len(source) < 1 {
+		// Only a plain space separates fields. The kernel leaves any other kind
+		// in a name as it is.
+		fields, source := strings.Split(before, " "), strings.Split(after, " ")
+		if !found || len(fields) < 6 || source[0] == "" {
 			return nil, ErrUnexpected
 		}
 		id, err := strconv.ParseUint(fields[0], 10, 64)
