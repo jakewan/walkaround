@@ -44,9 +44,10 @@ What will make it true:
 - **Only ordinary files are read, up to a size limit.** A pipe or a device can hang or react when opened, so a file is checked before it is opened, opened without waiting, and checked again once open. Anything else, or a file over the limit, is "could not tell". A systemd drop-in linked to `/dev/null`, the documented way to turn one off, counts as empty and is not opened.
 - **A check prints only the fact it is built to report,** such as a version number, never a passage from the file it read. A settings check says whether a value matches, never what it found, since some settings files hold secrets.
 - **A parser's message is never passed on.** It can quote the line it failed on, and that line can hold a secret. The tool gives a line number at most, for the manifest too, since it can be pointed at any file. A crash inside a check is caught, and its message is not shown either.
+- **Every error is in the tool's own words.** A system's error can carry a path, and the default manifest's path is built from an environment variable. So the tool says "the default manifest could not be opened", never where it looked. This and every other rule about what may be shown holds for text, JSON and error output alike.
 - **No check runs a program through a version manager's shim.** Asking a tool for its version means running it, and a shim can respond by installing the version that is missing.
 - **An environment check reports whether a variable is set,** never its value.
-- **A name found on the machine is counted, never shown,** unless the manifest already gives it. A file's name can be private, or written to mislead an agent. So a check can say that two links in a folder point outside it, and the remedy can give the command that lists them.
+- **A name found on the machine is counted, never shown,** unless the manifest gives it in a field that is shown. A file's name can be private, or written to mislead an agent. So a check can say that two links in a folder point outside it, and the remedy can give the command that lists them.
 - **No text from a result file is ever shown.** The manifest supplies every word around its status, counts and times.
 - **The promise is stated in `--help` and held by tests,** so nobody has to read the source to rely on it. The help also says that the output is the tool's own findings plus wording from the manifest, and that the manifest's author is responsible for that wording being safe to share.
 
@@ -134,7 +135,7 @@ The tradeoff is freshness. A result is only as recent as the last run of whateve
 
 Each stage is planned on its own.
 
-1. **Paths and settings in files,** with manifests, running one check or group by name, and the behavior in [Output](#output).
+1. **Paths and settings in files,** with manifests, running one check or group by name, and the behavior in [Output](#output). It has three conditions: a path exists, a link has the expected target, and a directory holds at least one directory. Linux comes first, and macOS follows its own trial. Until then, every path on a Mac is "could not tell".
 2. **Everything else that only reads,** installed tools above all, and the condition that a program is installed.
 3. **Checks that start a program,** such as `systemctl`.
 4. **Result files,** once something writes them.
