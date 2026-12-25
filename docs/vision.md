@@ -62,7 +62,7 @@ The tool reads the list of mounted filesystems first, then walks the path one pa
 **It holds on to what it has checked.** Looking a name up a second time can find something else: a filesystem mounted since the list was read, or a device put where a file was. So the tool keeps hold of each folder, looks up the next part only from there, and opens the very file it checked.
 
 - **On Linux,** the list comes from `/proc/self/mountinfo`. `O_PATH` holds a file or folder without opening it, and `openat2` with `RESOLVE_NO_XDEV` refuses to cross into another mount, so the tool crosses only where the list shows a local one, and then reads the list again to check that what it reached is still a local mount. The number the kernel gives a mount is not enough for that, because a new mount can take the number of one that has gone. A kernel without these makes every path "could not tell". `O_DIRECTORY` is never added while walking: in the trial `O_PATH` alone left an automatic mount waiting, and the two together set it off.
-- **On macOS,** it comes from `getfsstat`, in the mode that does not wait for each filesystem to answer. Whether macOS has an equally safe way to hold a file or folder is for its trial to settle. Until the trial finds one, no file is opened there, the manifest included, and every path is "could not tell".
+- **On macOS,** it comes from `getfsstat`, in the mode that does not wait for each filesystem to answer. Whether macOS has an equally safe way to hold a file or folder is for its trial to settle. Until the trial finds one, no file is opened there, the manifest included, so a run refuses the manifest and checks nothing.
 - **Mount names are compared ignoring case,** since a filesystem can treat two spellings as one name. Where several mounts match, or are stacked at one place, any that is not local stops the walk.
 - **On macOS, a file's contents or a folder's listing can be offloaded to iCloud or another sync provider,** and [Apple documents](https://developer.apple.com/documentation/technotes/tn3150-getting-ready-for-data-less-files) that looking up a file fetches any offloaded folder on the way to it. So each folder is checked for that mark before anything inside it is looked up, and the file itself before it is opened. An offloaded one is "could not tell". Apple also documents a setting that makes a process refuse such downloads, which the tool should use if it can.
 
@@ -141,7 +141,7 @@ The tradeoff is freshness. A result is only as recent as the last run of whateve
 
 Each stage is planned on its own.
 
-1. **Paths and settings in files,** with manifests, running one check or group by name, and the behavior in [Output](#output). It has three conditions: a path exists, a link has the expected target, and a directory holds at least one directory. Linux comes first, and macOS follows its own trial. Until then, every path on a Mac is "could not tell".
+1. **Paths and settings in files,** with manifests, running one check or group by name, and the behavior in [Output](#output). It has three conditions: a path exists, a link has the expected target, and a directory holds at least one directory. Linux comes first, and macOS follows its own trial. Until then, a run on a Mac refuses the manifest and checks nothing.
 2. **Everything else that only reads,** installed tools above all, and the condition that a program is installed.
 3. **Checks that start a program,** such as `systemctl`.
 4. **Result files,** once something writes them.
