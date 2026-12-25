@@ -71,6 +71,16 @@ func unmountAfter(t *testing.T, path string) {
 // refused by name, and unlike one it needs no server.
 const unlisted = "ramfs"
 
+// neverAsked fails the test if the filesystem at refused is asked anything,
+// which is too late to refuse it.
+func neverAsked(t *testing.T, refused string) hooks {
+	return hooks{beforeAsk: func(place string) {
+		if place == refused {
+			t.Errorf("asked the filesystem at %s before refusing it", place)
+		}
+	}}
+}
+
 func TestHoldCrossesOnlyIntoLocalMounts(t *testing.T) {
 	if !inPrivateMounts(t) {
 		return
@@ -168,7 +178,8 @@ func TestHoldNoticesAMountThatTookANumber(t *testing.T) {
 			t.Fatal(err)
 		}
 		before, after := id(path), uint64(0)
-		expectHoldWith(t, path, hooks{beforeCross: func(place string) {
+		h := neverAsked(t, path)
+		h.beforeCross = func(place string) {
 			if place != path {
 				return
 			}
@@ -177,7 +188,8 @@ func TestHoldNoticesAMountThatTookANumber(t *testing.T) {
 			}
 			mountOn(t, unlisted, path)
 			after = id(path)
-		}}, 0, ErrNotLocal)
+		}
+		expectHoldWith(t, path, h, 0, ErrNotLocal)
 		if before == after {
 			return
 		}
@@ -217,12 +229,12 @@ func TestHoldRefusesARootItCannotPlace(t *testing.T) {
 		}
 	})
 
-	expectHold(t, "/file", 0, ErrNotLocal)
+	expectHoldWith(t, "/file", neverAsked(t, "/"), 0, ErrNotLocal)
 	// This covers the root for anything that arrives later, but not for a
 	// process already in it.
 	if err = syscall.Mount("none", "/", "tmpfs", 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	covered = true
-	expectHold(t, "/file", 0, ErrNotLocal)
+	expectHoldWith(t, "/file", neverAsked(t, "/"), 0, ErrNotLocal)
 }

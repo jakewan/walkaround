@@ -53,6 +53,7 @@ type walk struct {
 type hooks struct {
 	afterList   func()
 	beforeCross func(place string)
+	beforeAsk   func(place string)
 }
 
 func hold(ctx context.Context, path string) (*Held, error) {
@@ -88,12 +89,12 @@ func holdWith(ctx context.Context, path string, h hooks) (*Held, error) {
 		h.afterList()
 	}
 
-	if w.held[0].stat, err = statOf(root); err != nil {
+	// Everything not on a mount of its own is taken to be on this one.
+	if err = p.confirm(w.mounts, "/", root); err != nil {
 		return nil, err
 	}
-	// Everything not on a mount of its own is taken to be on this one.
-	if !isLocalMount(w.mounts, "/", w.held[0].stat.Mnt_id) {
-		return nil, ErrNotLocal
+	if w.held[0].stat, err = w.ask(root, "/"); err != nil {
+		return nil, err
 	}
 	if err = w.to(ctx, path); err != nil {
 		return nil, err
@@ -199,10 +200,13 @@ func (w *walk) step(name string) (place, error) {
 	if err != nil {
 		return place{}, err
 	}
-	stat, err := statOf(fd)
-	if err == nil && crossed {
-		err = w.confirm(full, stat.Mnt_id)
+	if crossed {
+		if err = w.confirmCrossing(full, fd); err != nil {
+			closeFD(fd)
+			return place{}, err
+		}
 	}
+	stat, err := w.ask(fd, full)
 	if err != nil {
 		closeFD(fd)
 		return place{}, err
@@ -210,18 +214,24 @@ func (w *walk) step(name string) (place, error) {
 	return place{fd: fd, name: full, stat: stat}, nil
 }
 
-// confirm checks the mount just reached against a new list, because the kernel
+// ask gets what the walk needs to know from the filesystem itself, which on a
+// network share can mean its server. So a mount is confirmed before this.
+func (w *walk) ask(fd int, full string) (unix.Statx_t, error) {
+	if w.hooks.beforeAsk != nil {
+		w.hooks.beforeAsk(full)
+	}
+	return statOf(fd)
+}
+
+// confirmCrossing checks the mount just reached against a new list, because the kernel
 // gives a mount the number of one that has gone. While the mount is held, its
 // number can't pass to another.
-func (w *walk) confirm(full string, id uint64) error {
+func (w *walk) confirmCrossing(full string, fd int) error {
 	mounts, err := w.proc.mounts()
 	if err != nil {
 		return err
 	}
-	if !isLocalMount(mounts, full, id) {
-		return ErrNotLocal
-	}
-	return nil
+	return w.proc.confirm(mounts, full, fd)
 }
 
 // Close lets go of it.
@@ -359,6 +369,42 @@ func (p *proc) mounts() ([]mount, error) {
 		return nil, err
 	}
 	return parseMounts(list)
+}
+
+// confirm refuses fd unless the mount it is on is listed at place, with nothing
+// there that isn't local.
+func (p *proc) confirm(mounts []mount, place string, fd int) error {
+	id, err := p.mountOf(fd)
+	if err != nil {
+		return err
+	}
+	if !isLocalMount(mounts, place, id) {
+		return ErrNotLocal
+	}
+	return nil
+}
+
+// mountOf is the number of the mount fd is on. It comes from the kernel's record
+// of the descriptor, because statx asks the filesystem.
+func (p *proc) mountOf(fd int) (uint64, error) {
+	info, err := openat(p.self, "fdinfo/"+strconv.Itoa(fd), unix.O_RDONLY, unix.RESOLVE_NO_XDEV)
+	if err != nil {
+		return 0, unsupported(err)
+	}
+	data, err := readAll(info, maxMountList)
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.Lines(string(data)) {
+		if number, found := strings.CutPrefix(line, "mnt_id:"); found {
+			id, parseErr := strconv.ParseUint(strings.TrimSpace(number), 10, 64)
+			if parseErr != nil {
+				return 0, ErrUnexpected
+			}
+			return id, nil
+		}
+	}
+	return 0, ErrUnsupported
 }
 
 // errOtherMount never leaves this package.
