@@ -276,3 +276,23 @@ func TestCheckOpensNoTimeZone(t *testing.T) {
 		t.Errorf("it opened the file $TZ names, and ended only when killed: %v", <-done)
 	}
 }
+
+// The first thing a reader copies has to work.
+func TestReadmeExampleIsWhatHappens(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(readme), "```yaml\n")
+	example, rest, _ := strings.Cut(rest, "```\n")
+	_, rest, _ = strings.Cut(rest, "$ walkaround check\n")
+	shown, _, _ := strings.Cut(rest, "\n\n")
+
+	h := newHome(t)
+	h.manifest(example)
+	h.file("scripts/reset-audio", "", 0o755)
+	code, stdout, stderr := h.check()
+	if shown == "" || code != exitFailed || !strings.HasPrefix(stdout, shown+"\n") {
+		t.Errorf("status %d, %s\ngot:\n%s\nthe README shows:\n%s", code, stderr, stdout, shown)
+	}
+}

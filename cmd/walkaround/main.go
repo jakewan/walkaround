@@ -43,7 +43,32 @@ const usage = `usage:
 const help = `walkaround checks a machine against a manifest you write, and shows what needs
 attention.
 
-` + usage
+` + usage + `
+
+  --manifest FILE  use FILE instead of $XDG_CONFIG_HOME/walkaround/manifest.yml,
+                   or ~/.config/walkaround/manifest.yml where that is not set
+  --all            name the checks that passed too
+  --json           write every result as JSON
+  NAME             run only this check, or this group
+
+exit status:
+  0  nothing failed; there can still be warnings
+  1  at least one check failed, or could not tell and counts as a failure
+  2  the command was used wrongly, or the manifest could not be used
+  3  walkaround could not finish
+
+It is safe to run. It changes nothing on the machine, uses no network, starts no
+program, and never prints environment values or file contents. A manifest cannot
+name a program to run. Two limits:
+  - Reading a file, listing a folder or following a link can update the
+    last-read time the system keeps for it.
+  - It looks only where the system says a filesystem is local. It cannot see that
+    a local filesystem is on a remote disk, or stop a network share from being
+    mounted in the instant before it crosses into a local one.
+What it prints is its own findings plus names, paths, labels and remedies from
+the manifest, so the manifest's author decides whether those are safe to share.
+
+Checking works on Linux only for now.`
 
 // environment is all that is taken from the caller's.
 type environment struct {

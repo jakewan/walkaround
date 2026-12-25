@@ -22,6 +22,7 @@ func TestRun(t *testing.T) {
 	}{
 		{name: "version", args: []string{"--version"}, wantStdout: "walkaround v0.1.0 (commit abc123)\n"},
 		{name: "help shows how to run a check", args: []string{"--help"}, wantStdout: "walkaround check [--manifest FILE]"},
+		{name: "help makes the safety promise", args: []string{"--help"}, wantStdout: "changes nothing on the machine, uses no network"},
 		{name: "no arguments never looks healthy", wantCode: 2, wantStderr: "nothing was checked"},
 		{name: "unknown argument is named", args: []string{"--bogus"}, wantCode: 2, wantStderr: `"--bogus"`},
 		{name: "-h is not an alias", args: []string{"-h"}, wantCode: 2, wantStderr: `"-h"`},
