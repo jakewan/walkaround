@@ -8,10 +8,13 @@ A command-line tool that will compare a machine with a manifest, a file listing 
 
 **It checks nothing yet, and that aim is not yet a promise it makes.** `--help` states a guarantee only once something here holds it.
 
+**Read `docs/vision.md` before changing what walkaround reads, runs, accepts or prints.** It holds the decisions already made, the questions still open, and the safety aim in full, with its exceptions. A change that departs from it updates it in the same pull request.
+
 ## Layout
 
 ```
 cmd/walkaround/     # the binary and its tests
+docs/vision.md      # what walkaround is to become
 .lefthook/pre-push/ # the scripts the pre-push hook runs
 internal/devtools/  # tests of those scripts
 ```
