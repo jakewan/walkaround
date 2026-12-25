@@ -2,6 +2,7 @@ package localpath
 
 import (
 	"bytes"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -41,6 +42,14 @@ func mountsAt(mounts []mount, place string) []mount {
 	return found
 }
 
+// isLocalMount reports whether the mount numbered id is listed at place, with
+// nothing there that isn't local.
+func isLocalMount(mounts []mount, place string, id uint64) bool {
+	listed := mountsAt(mounts, place)
+	return allLocal(listed) && slices.ContainsFunc(listed, func(m mount) bool { return m.id == id })
+}
+
+// allLocal is also true of no mounts, which is what most places have.
 func allLocal(mounts []mount) bool {
 	for _, m := range mounts {
 		if !localTypes[m.fstype] {

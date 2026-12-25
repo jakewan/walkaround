@@ -3,7 +3,6 @@ package localpath
 import (
 	"context"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -89,11 +88,12 @@ func holdWith(ctx context.Context, path string, h hooks) (*Held, error) {
 		h.afterList()
 	}
 
-	if !allLocal(mountsAt(w.mounts, "/")) {
-		return nil, ErrNotLocal
-	}
 	if w.held[0].stat, err = statOf(root); err != nil {
 		return nil, err
+	}
+	// Everything not on a mount of its own is taken to be on this one.
+	if !isLocalMount(w.mounts, "/", w.held[0].stat.Mnt_id) {
+		return nil, ErrNotLocal
 	}
 	if err = w.to(ctx, path); err != nil {
 		return nil, err
@@ -209,8 +209,7 @@ func (w *walk) confirm(full string, id uint64) error {
 	if err != nil {
 		return err
 	}
-	listed := mountsAt(mounts, full)
-	if !allLocal(listed) || !slices.ContainsFunc(listed, func(m mount) bool { return m.id == id }) {
+	if !isLocalMount(mounts, full, id) {
 		return ErrNotLocal
 	}
 	return nil

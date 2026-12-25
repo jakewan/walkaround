@@ -1,6 +1,7 @@
 package localpath
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,4 +183,46 @@ func TestHoldNoticesAMountThatTookANumber(t *testing.T) {
 		}
 	}
 	t.Error("no mount took the number of another, so this showed nothing")
+}
+
+// A process can be started with a folder as its root. The list then has no
+// entry for the filesystem that folder is on, or has another mount's.
+func TestHoldRefusesARootItCannotPlace(t *testing.T) {
+	if !inPrivateMounts(t) {
+		return
+	}
+	jail := t.TempDir()
+	write(t, filepath.Join(jail, "file"), "", 0o644)
+	proc := mkdir(t, filepath.Join(jail, "proc"))
+	if err := syscall.Mount("/proc", proc, "", syscall.MS_BIND|syscall.MS_REC, ""); err != nil {
+		t.Fatal(err)
+	}
+	unmountAfter(t, proc)
+	outside, err := os.Open("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = syscall.Chroot(jail); err != nil {
+		t.Fatal(err)
+	}
+	covered := false
+	t.Cleanup(func() {
+		if leaveErr := errors.Join(outside.Chdir(), syscall.Chroot("."), outside.Close()); leaveErr != nil {
+			t.Fatal(leaveErr)
+		}
+		if covered {
+			if coverErr := syscall.Unmount(jail, syscall.MNT_DETACH); coverErr != nil {
+				t.Errorf("unmounting: %v", coverErr)
+			}
+		}
+	})
+
+	expectHold(t, "/file", 0, ErrNotLocal)
+	// This covers the root for anything that arrives later, but not for a
+	// process already in it.
+	if err = syscall.Mount("none", "/", "tmpfs", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	covered = true
+	expectHold(t, "/file", 0, ErrNotLocal)
 }
