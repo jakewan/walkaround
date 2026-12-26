@@ -25,7 +25,7 @@ func TestRunAnswersForEveryCheck(t *testing.T) {
 	}
 	release := make(chan struct{})
 	defer close(release)
-	look := func(_ context.Context, i manifest.Item) []Finding {
+	look := func(_ context.Context, i manifest.Item, _ func([]Finding)) []Finding {
 		switch i.Path {
 		case "/hang":
 			<-release
@@ -72,7 +72,7 @@ func TestRunKeepsWhatItFoundBeforeStopping(t *testing.T) {
 			first.Outcomes[manifest.CouldNotTell] = manifest.Outcome{Severity: manifest.Warn, Remedy: "Look."}
 			release := make(chan struct{})
 			defer close(release)
-			look := func(ctx context.Context, i manifest.Item) []Finding {
+			look := func(ctx context.Context, i manifest.Item, _ func([]Finding)) []Finding {
 				switch i.Path {
 				case "/hang":
 					<-release
@@ -95,12 +95,41 @@ func TestRunKeepsWhatItFoundBeforeStopping(t *testing.T) {
 	}
 }
 
+// An item can be stuck having already found something worse than not finishing.
+func TestRunKeepsWhatAnItemFoundSoFar(t *testing.T) {
+	for _, path := range []string{"/hang", "/crash"} {
+		t.Run(path, func(t *testing.T) {
+			first, second := item("/gone", manifest.Info), item(path, manifest.Warn)
+			release := make(chan struct{})
+			defer close(release)
+			look := func(_ context.Context, i manifest.Item, soFar func([]Finding)) []Finding {
+				if i.Path == "/gone" {
+					return []Finding{{Code: manifest.Missing, Outcome: i.Outcomes[manifest.Missing]}}
+				}
+				for _, says := range []string{"1", "2"} {
+					soFar([]Finding{{Code: manifest.LinkLeaves, Says: says, Outcome: manifest.Outcome{Severity: manifest.Fail}}})
+				}
+				if path == "/crash" {
+					panic("hunter2")
+				}
+				<-release
+				return nil
+			}
+			results := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{first, second}}}, 50*time.Millisecond, look)
+			f := results[0].Findings
+			if !Failed(results) || len(f) != 3 || f[0].Code != manifest.Missing || f[1].Says != "2" || f[2].Code != manifest.CouldNotTell {
+				t.Errorf("got %+v, want the missing path, the latest count, then that the check stopped", results[0])
+			}
+		})
+	}
+}
+
 func TestRunHandlesMoreChecksThanItRunsAtOnce(t *testing.T) {
 	checks := make([]manifest.Check, 3*atOnce)
 	for i := range checks {
 		checks[i] = manifest.Check{Name: strings.Repeat("x", i+1), Items: []manifest.Item{item("/fine", manifest.Fail)}}
 	}
-	for i, r := range runEach(t.Context(), checks, limit, func(context.Context, manifest.Item) []Finding { return nil }) {
+	for i, r := range runEach(t.Context(), checks, limit, func(context.Context, manifest.Item, func([]Finding)) []Finding { return nil }) {
 		if r.Name != checks[i].Name || r.State != OK {
 			t.Errorf("result %d is %+v", i, r)
 		}
@@ -120,7 +149,7 @@ func TestResultPutsAProblemAboveNotKnowing(t *testing.T) {
 func TestLookWithoutAHome(t *testing.T) {
 	for _, home := range []string{"", "relative"} {
 		i := item("~/a", manifest.Warn)
-		found := look(t.Context(), i, home)
+		found := look(t.Context(), i, home, nil)
 		if len(found) != 1 || found[0].Code != manifest.CouldNotTell || found[0].Subject != "~/a" {
 			t.Errorf("home %q: %+v", home, found)
 		}

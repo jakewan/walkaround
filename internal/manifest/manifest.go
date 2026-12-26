@@ -34,6 +34,8 @@ type Item struct {
 	// Mode is four octal digits, or empty where any will do.
 	Mode     string
 	NotEmpty bool
+	// LinksStayIn is Path or a folder above it. It is never shown.
+	LinksStayIn string
 	// Outcomes has an entry for every code this item can be found to have.
 	Outcomes map[Code]Outcome
 }
@@ -62,10 +64,11 @@ const (
 	NotExecutable Code = "not-executable"
 	WrongMode     Code = "wrong-mode"
 	Empty         Code = "empty"
+	LinkLeaves    Code = "link-leaves"
 	CouldNotTell  Code = "could-not-tell"
 )
 
-var codes = []Code{Missing, Present, WrongType, IsLink, WrongTarget, NotExecutable, WrongMode, Empty, CouldNotTell}
+var codes = []Code{Missing, Present, WrongType, IsLink, WrongTarget, NotExecutable, WrongMode, Empty, LinkLeaves, CouldNotTell}
 
 // codes are those this item can be found to have.
 func (i Item) codes() []Code {
@@ -87,6 +90,8 @@ func (i Item) codes() []Code {
 			return i.Mode == ""
 		case Empty:
 			return !i.NotEmpty
+		case LinkLeaves:
+			return i.LinksStayIn == ""
 		}
 		return false
 	})

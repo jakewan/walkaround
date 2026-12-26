@@ -20,7 +20,7 @@ func TestEachLookupRefuses(t *testing.T) {
 		}
 	})
 	t.Run("HoldName", func(t *testing.T) {
-		held, err := HoldName(t.Context(), t.TempDir())
+		held, err := HoldName(t.Context(), t.TempDir(), "")
 		if !errors.Is(err, ErrUnsupported) {
 			t.Errorf("got error %v, want %v", err, ErrUnsupported)
 		}
@@ -35,6 +35,11 @@ func TestEachLookupRefuses(t *testing.T) {
 	})
 	t.Run("Follow", func(t *testing.T) {
 		if err := new(Held).Follow(t.Context()); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("got error %v, want %v", err, ErrUnsupported)
+		}
+	})
+	t.Run("Leaving", func(t *testing.T) {
+		if _, err := new(Held).Leaving(t.Context(), nil); !errors.Is(err, ErrUnsupported) {
 			t.Errorf("got error %v, want %v", err, ErrUnsupported)
 		}
 	})

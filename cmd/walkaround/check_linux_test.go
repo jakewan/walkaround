@@ -349,6 +349,127 @@ func TestCheckAnswersEveryQuestion(t *testing.T) {
 	}
 }
 
+const (
+	oneLeaves = "has 1 link that leads outside the folder it must stay in"
+	twoLeave  = "has 2 links that lead outside the folder they must stay in"
+)
+
+func TestCheckFindsLinksThatLeave(t *testing.T) {
+	tests := []struct {
+		name  string
+		links map[string]string
+		want  string
+	}{
+		{name: "no links"},
+		{name: "a link within the tree", links: map[string]string{"repo/tree/a": "sub/file"}},
+		{name: "a link to elsewhere in the repository", links: map[string]string{"repo/tree/sub/a": "../../shared"}},
+		{name: "an absolute link back in", links: map[string]string{"repo/tree/a": "~/repo/shared"}},
+		{name: "a relative link out and back in", links: map[string]string{"repo/tree/a": "../../repo/shared"}},
+		{name: "a link to the repository itself", links: map[string]string{"repo/tree/a": "../"}},
+		{name: "a broken link within", links: map[string]string{"repo/tree/a": "gone"}},
+		{name: "a link up and out", links: map[string]string{"repo/tree/a": "../../outside"}, want: oneLeaves},
+		{name: "a link to the folder above the repository", links: map[string]string{"repo/tree/a": "../.."}, want: oneLeaves},
+		{name: "a link to the root", links: map[string]string{"repo/tree/a": "/"}, want: oneLeaves},
+		{name: "a broken link out", links: map[string]string{"repo/tree/a": "~/gone"}, want: oneLeaves},
+		{name: "a name that only starts the same", links: map[string]string{"repo/tree/a": "~/repository"}, want: oneLeaves},
+		{name: "out and back in by another way", links: map[string]string{"side": "~/repo", "repo/tree/a": "~/side/shared"}, want: oneLeaves},
+		{name: "a link through one that leaves", links: map[string]string{"repo/hop": "~/outside", "repo/tree/a": "../hop"}, want: oneLeaves},
+		{name: "two in different folders", links: map[string]string{"repo/tree/a": "~/outside", "repo/tree/sub/deep/b": "/etc"}, want: twoLeave},
+		{name: "a link out that is hidden", links: map[string]string{"repo/tree/.a": "~/outside"}, want: oneLeaves},
+		// Both go up and down again from the same folder, so one that disturbed
+		// what the walk holds would send the other astray.
+		{name: "links beside each other", links: map[string]string{"repo/tree/sub/a": "../../shared", "repo/tree/sub/b": "../sub/file", "repo/tree/sub/c": "../../tree/sub/deep"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHome(t)
+			h.file("repo/tree/sub/file", "", 0o644)
+			h.dirs("repo/tree/sub/deep", "repo/shared", "outside", "repository")
+			for name, target := range tt.links {
+				h.link(target, name)
+			}
+			const fields = "{path: ~/repo/tree, links-stay-in: ~/repo}"
+			if tt.want == "" {
+				expectItem(t, h, fields)
+				return
+			}
+			expectItem(t, h, fields, "~/repo/tree "+tt.want)
+		})
+	}
+}
+
+// What leads to the repository, or to the tree in it, can be a link too.
+func TestCheckFollowsItsOwnPathToATree(t *testing.T) {
+	const fields = "{path: ~/repo/tree, links-stay-in: ~/repo}"
+	start := func(t *testing.T) home {
+		h := newHome(t)
+		h.dirs("real/tree", "real/shared", "outside")
+		h.link("~/real", "repo")
+		return h
+	}
+	t.Run("the repository is a link", func(t *testing.T) {
+		h := start(t)
+		h.link("~/repo/shared", "real/tree/by-its-link")
+		h.link("~/real/shared", "real/tree/by-its-place")
+		expectItem(t, h, fields)
+		h.link("~/outside", "real/tree/out")
+		expectItem(t, h, fields, "~/repo/tree "+oneLeaves)
+	})
+	t.Run("the tree is a link out, to somewhere with no links", func(t *testing.T) {
+		h := start(t)
+		h.link("~/outside", "real/away")
+		expectItem(t, h, "{path: ~/repo/away, links-stay-in: ~/repo}", "~/repo/away "+oneLeaves)
+	})
+	t.Run("the tree is an absolute link back in", func(t *testing.T) {
+		h := start(t)
+		h.link("~/repo/tree", "real/again")
+		expectItem(t, h, "{path: ~/repo/again, links-stay-in: ~/repo}")
+		h.link("~/outside", "real/tree/out")
+		expectItem(t, h, "{path: ~/repo/again, links-stay-in: ~/repo}", "~/repo/again "+oneLeaves)
+	})
+	t.Run("the repository is the tree", func(t *testing.T) {
+		h := start(t)
+		h.link("~/repo/shared", "real/tree/in")
+		expectItem(t, h, "{path: ~/repo, links-stay-in: ~/repo}")
+		expectItem(t, h, "{path: ~/repo, links-stay-in: ~/repo, not-a-link: true}", "~/repo is a link")
+	})
+	t.Run("the tree is a file", func(t *testing.T) {
+		h := start(t)
+		h.file("real/file", "", 0o644)
+		expectItem(t, h, "{path: ~/repo/file, links-stay-in: ~/repo}", "~/repo/file is not a directory")
+	})
+	t.Run("there is no repository", func(t *testing.T) {
+		expectItem(t, newHome(t), fields, "~/repo/tree is missing")
+	})
+}
+
+// Part of a tree that can't be read can hide a link that leaves.
+func TestCheckNeverPassesATreeItCouldNotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may look anywhere")
+	}
+	const fields = "{path: ~/repo/tree, links-stay-in: ~/repo}"
+	const denied = "~/repo/tree could not be checked in full: permission was denied"
+	h := newHome(t)
+	h.dirs("repo/tree/closed", "outside")
+	closed := filepath.Join(h.dir, "repo/tree/closed")
+	t.Cleanup(func() {
+		if err := os.Chmod(closed, 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	expectItem(t, h, fields, denied)
+	h.link("~/outside", "repo/tree/z")
+	expectItem(t, h, fields, "~/repo/tree has at least 1 link that leads outside the folder it must stay in", denied)
+
+	h = newHome(t)
+	h.link("loop", "repo/tree/loop")
+	expectItem(t, h, fields, "~/repo/tree could not be checked in full: too many links lead to it")
+}
+
 // Nothing the tool reads or is started with may reach its output, apart from
 // what the manifest means to be shown.
 func TestCheckKeepsSecrets(t *testing.T) {
@@ -359,6 +480,7 @@ func TestCheckKeepsSecrets(t *testing.T) {
 	if err := os.Symlink("/"+secret, filepath.Join(h.dir, "link")); err != nil {
 		t.Fatal(err)
 	}
+	h.link("/"+secret, "tree/"+secret)
 	item := oneItem
 	manifests := map[string]string{
 		"a labeled path":           item("{path: ~/" + secret + ", label: a key}"),
@@ -368,6 +490,9 @@ func TestCheckKeepsSecrets(t *testing.T) {
 		"a target that is right":   item("{path: ~/link, target: /" + secret + "}"),
 		"a target with no meaning": item("{path: ~/link, target: " + secret + "}"),
 		"a link that is a problem": item("{path: ~/link, absent: true}"),
+		"a folder to stay in":      item("{path: ~/folder, links-stay-in: "+h.dir+"}") + "      - {path: ~/gone}\n",
+		"a tree that is left":      item("{path: " + h.dir + "/tree, label: a tree, links-stay-in: " + h.dir + "/tree}"),
+		"a folder it is not in":    item("{path: ~/folder, links-stay-in: ~/" + secret + "}"),
 		"a mode with no meaning":   item("{path: ~/link, mode: " + secret + "}"),
 		"a name in a folder":       item("{path: ~/folder, not-empty: true}") + "      - {path: ~/gone}\n",
 		"a value with no meaning":  item("{path: ~/x, type: " + secret + "}"),

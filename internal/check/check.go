@@ -58,12 +58,12 @@ func Failed(results []Result) bool {
 // Run runs every check and returns the results in the same order. home is what
 // ~ stands for.
 func Run(ctx context.Context, checks []manifest.Check, home string) []Result {
-	return runEach(ctx, checks, limit, func(ctx context.Context, item manifest.Item) []Finding {
-		return look(ctx, item, home)
+	return runEach(ctx, checks, limit, func(ctx context.Context, item manifest.Item, soFar func([]Finding)) []Finding {
+		return look(ctx, item, home, soFar)
 	})
 }
 
-type looker func(context.Context, manifest.Item) []Finding
+type looker func(ctx context.Context, item manifest.Item, soFar func([]Finding)) []Finding
 
 func runEach(ctx context.Context, checks []manifest.Check, limit time.Duration, look looker) []Result {
 	results := make([]Result, len(checks))
@@ -83,52 +83,75 @@ func runEach(ctx context.Context, checks []manifest.Check, limit time.Duration, 
 	return results
 }
 
+// progress is all that a check has found by some point.
+type progress struct {
+	findings []Finding
+	done     bool
+}
+
 // runOne answers in time even when the check does not. What it leaves behind
 // is stuck in the system, and nothing can be done for it but to stop waiting.
 func runOne(ctx context.Context, c manifest.Check, limit time.Duration, look looker) []Finding {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	// Room for every item's findings, so that sending never waits.
-	found := make(chan []Finding, len(c.Items)+1)
-	go func() {
-		defer close(found)
-		defer func() {
-			// What it crashed on can hold anything, so none of it is shown.
-			if recover() != nil {
-				found <- []Finding{unfinished(c, "The check crashed.")}
-			}
-		}()
-		for _, item := range c.Items {
-			findings := look(ctx, item)
-			if ctx.Err() != nil {
-				// Not being able to tell is then only being told to stop, which says
-				// nothing about the item.
-				found <- slices.DeleteFunc(findings, func(f Finding) bool { return f.Code == manifest.CouldNotTell })
-				return
-			}
-			found <- findings
+	// It holds only the latest, so that sending never waits and what was found
+	// before the time ran out is there to be read.
+	latest := make(chan progress, 1)
+	go work(ctx, c, look, func(p progress) {
+		select {
+		case <-latest:
+		default:
+		}
+		latest <- p
+	})
+
+	var last progress
+	for !last.done {
+		select {
+		case last = <-latest:
+			continue
+		case <-ctx.Done():
+		}
+		// Both can be ready at once, so take what was already found.
+		select {
+		case last = <-latest:
+		default:
+		}
+		if !last.done {
+			return append(last.findings, unfinished(c, "The check did not finish in time."))
+		}
+	}
+	return last.findings
+}
+
+// work looks at each item in turn, and sends all it has found each time that
+// changes.
+func work(ctx context.Context, c manifest.Check, look looker, send func(progress)) {
+	// before is what earlier items found, and now adds the one being looked at.
+	// Each send has a slice of its own, since the last can still be being read.
+	var before, now []Finding
+	defer func() {
+		// What it crashed on can hold anything, so none of it is shown.
+		if recover() != nil {
+			send(progress{findings: slices.Concat(now, []Finding{unfinished(c, "The check crashed.")}), done: true})
 		}
 	}()
-
-	var findings []Finding
-	for {
-		select {
-		case more, open := <-found:
-			if open {
-				findings = append(findings, more...)
-				continue
-			}
-			if ctx.Err() == nil {
-				return findings
-			}
-		case <-ctx.Done():
-			// Both can be ready at once, so take what was already found.
-			for len(found) > 0 {
-				findings = append(findings, (<-found)...)
-			}
-		}
-		return append(findings, unfinished(c, "The check did not finish in time."))
+	add := func(found []Finding) {
+		now = slices.Concat(before, found)
+		send(progress{findings: now})
 	}
+	for _, item := range c.Items {
+		found := look(ctx, item, add)
+		if ctx.Err() != nil {
+			// Not being able to tell is then only being told to stop, which says
+			// nothing about the item.
+			add(slices.DeleteFunc(found, func(f Finding) bool { return f.Code == manifest.CouldNotTell }))
+			return
+		}
+		add(found)
+		before = now
+	}
+	send(progress{findings: now, done: true})
 }
 
 // unfinished takes the most severe outcome any of the check's items has for
@@ -160,8 +183,9 @@ func result(c manifest.Check, findings []Finding) Result {
 
 // look returns everything wrong with one path. A path that is not the kind of
 // thing asked for ends it, and every question after that is answered on its own,
-// so that a mild finding never hides a severe one.
-func look(ctx context.Context, item manifest.Item, home string) []Finding {
+// so that a mild finding never hides a severe one. What it has found by a point
+// it may not get past goes to soFar, each time replacing the last.
+func look(ctx context.Context, item manifest.Item, home string, soFar func([]Finding)) []Finding {
 	var found []Finding
 	add := func(code manifest.Code, says string) {
 		subject := item.Path
@@ -178,7 +202,9 @@ func look(ctx context.Context, item manifest.Item, home string) []Finding {
 		add(manifest.CouldNotTell, "could not be checked: HOME does not say where the home directory is")
 		return found
 	}
-	held, err := localpath.HoldName(ctx, path)
+	// It starts as the path does, so home is known here too.
+	within, _ := expand(item.LinksStayIn, home)
+	held, err := localpath.HoldName(ctx, path, within)
 	if err == nil {
 		defer held.Close()
 	}
@@ -214,6 +240,10 @@ func look(ctx context.Context, item manifest.Item, home string) []Finding {
 		add(manifest.Missing, "is missing")
 		return found
 	}
+	if errors.Is(err, localpath.ErrLeaves) {
+		add(manifest.LinkLeaves, leaves(1, false))
+		return found
+	}
 	if err != nil {
 		cannotTell(err)
 		return found
@@ -246,7 +276,34 @@ func look(ctx context.Context, item manifest.Item, home string) []Finding {
 			add(manifest.Empty, "is empty")
 		}
 	}
+	if item.LinksStayIn != "" {
+		before := found
+		count, askErr := held.Leaving(ctx, func(count int) {
+			found = slices.Clone(before)
+			add(manifest.LinkLeaves, leaves(count, true))
+			soFar(found)
+		})
+		found = before
+		if count > 0 {
+			add(manifest.LinkLeaves, leaves(count, askErr != nil))
+		}
+		if askErr != nil {
+			add(manifest.CouldNotTell, "could not be checked in full: "+reason(askErr))
+		}
+	}
 	return found
+}
+
+// leaves says how many links leave. more is for when there can be others.
+func leaves(count int, more bool) string {
+	atLeast := ""
+	if more {
+		atLeast = "at least "
+	}
+	if count == 1 {
+		return "has " + atLeast + "1 link that leads outside the folder it must stay in"
+	}
+	return fmt.Sprintf("has %s%d links that lead outside the folder they must stay in", atLeast, count)
 }
 
 // expand puts home in place of ~, and reports whether it could.

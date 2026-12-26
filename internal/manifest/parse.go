@@ -144,7 +144,7 @@ func parseCheck(node *yaml.Node) (Check, error) {
 }
 
 func parseItem(node *yaml.Node, check fields) (Item, error) {
-	f, err := fieldsOf(node, "an item", "path", "label", "absent", "type", "not-a-link", "target", "executable", "mode", "not-empty", "severity", "remedy")
+	f, err := fieldsOf(node, "an item", "path", "label", "absent", "type", "not-a-link", "target", "executable", "mode", "not-empty", "links-stay-in", "severity", "remedy")
 	if err != nil {
 		return Item{}, err
 	}
@@ -161,7 +161,7 @@ func parseItem(node *yaml.Node, check fields) (Item, error) {
 		return Item{}, err
 	}
 	if i.Absent {
-		for _, field := range []string{"type", "not-a-link", "target", "executable", "mode", "not-empty"} {
+		for _, field := range []string{"type", "not-a-link", "target", "executable", "mode", "not-empty", "links-stay-in"} {
 			if f.has(field) {
 				return Item{}, refuse(f.values[field], "absent cannot be combined with %s", field)
 			}
@@ -191,11 +191,22 @@ func parseItem(node *yaml.Node, check fields) (Item, error) {
 	if i.NotEmpty, err = f.flag("not-empty"); err != nil {
 		return Item{}, err
 	}
+	if f.has("links-stay-in") {
+		if i.LinksStayIn, err = f.path("links-stay-in"); err != nil {
+			return Item{}, err
+		}
+		if i.LinksStayIn == "/" {
+			return Item{}, refuse(f.values["links-stay-in"], "nothing can leave /, so links-stay-in needs another folder")
+		}
+		if i.Path != i.LinksStayIn && !strings.HasPrefix(i.Path, i.LinksStayIn+"/") {
+			return Item{}, refuse(f.values["links-stay-in"], "links-stay-in must be the path itself or a folder above it, written the same way")
+		}
+	}
 	for _, implied := range []struct {
 		field string
 		asked bool
 		by    Type
-	}{{"target", i.Target != "", Link}, {"executable", i.Executable, File}, {"not-empty", i.NotEmpty, Directory}} {
+	}{{"target", i.Target != "", Link}, {"executable", i.Executable, File}, {"not-empty", i.NotEmpty, Directory}, {"links-stay-in", i.LinksStayIn != "", Directory}} {
 		if !implied.asked {
 			continue
 		}

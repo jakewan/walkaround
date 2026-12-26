@@ -10,7 +10,7 @@ type Held struct{}
 
 func hold(context.Context, string) (*Held, error) { return nil, ErrUnsupported }
 
-func holdName(context.Context, string) (*Held, error) { return nil, ErrUnsupported }
+func holdName(context.Context, string, string) (*Held, error) { return nil, ErrUnsupported }
 
 // WorkingDirectory is the directory the program was started in.
 func WorkingDirectory() (string, error) { return "", ErrUnsupported }
@@ -35,6 +35,10 @@ func (h *Held) Executable() (bool, error) { return false, ErrUnsupported }
 
 // Empty reports whether a directory has nothing in it.
 func (h *Held) Empty() (bool, error) { return false, ErrUnsupported }
+
+// Leaving counts the links in a directory's tree that lead out of the folder it
+// was held within.
+func (h *Held) Leaving(context.Context, func(int)) (int, error) { return 0, ErrUnsupported }
 
 // Read returns a file's contents, refusing one larger than limit bytes.
 func (h *Held) Read(int64) ([]byte, error) { return nil, ErrUnsupported }
