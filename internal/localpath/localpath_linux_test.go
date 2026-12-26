@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -40,7 +42,7 @@ func expectHold(t *testing.T, path string, kind Kind, want error) {
 
 func expectHoldWith(t *testing.T, path string, h hooks, kind Kind, want error) {
 	t.Helper()
-	held, err := holdWith(t.Context(), path, h)
+	held, err := holdWith(t.Context(), lookup{path: path}, h)
 	if err == nil {
 		defer held.Close()
 	}
@@ -94,6 +96,81 @@ func TestHoldFindsWhatIsThere(t *testing.T) {
 
 	t.Run("the root", func(t *testing.T) { expectHold(t, "/", KindDirectory, nil) })
 	t.Run("a path that is not absolute", func(t *testing.T) { expectHold(t, "file", 0, ErrUnexpected) })
+}
+
+func TestHoldNameStopsAtTheLastLink(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(mkdir(t, filepath.Join(dir, "sub")), "file"), "", 0o644)
+	link(t, "sub", filepath.Join(dir, "folder"))
+	link(t, "file", filepath.Join(dir, "sub/first"))
+	link(t, "folder/first", filepath.Join(dir, "second"))
+	link(t, "gone", filepath.Join(dir, "dangling"))
+	link(t, "loop", filepath.Join(dir, "loop"))
+
+	tests := []struct {
+		path   string
+		target string
+		want   error
+	}{
+		{path: "folder/first", target: "file"},
+		{path: "second", target: "folder/first"},
+		{path: "dangling", target: "gone", want: ErrMissing},
+		{path: "loop", target: "loop", want: ErrLinks},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			held, err := HoldName(t.Context(), filepath.Join(dir, tt.path), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Close()
+			if held.Kind() != KindLink {
+				t.Fatalf("kind %v, want a link", held.Kind())
+			}
+			if target, targetErr := held.Target(); targetErr != nil || target != tt.target {
+				t.Errorf("target %q, %v, want %q", target, targetErr, tt.target)
+			}
+			if err = held.Follow(t.Context()); !errors.Is(err, tt.want) {
+				t.Fatalf("following it: %v, want %v", err, tt.want)
+			}
+			if tt.want == nil && held.Kind() != KindFile {
+				t.Errorf("it led to kind %v, want a file", held.Kind())
+			}
+		})
+	}
+	t.Run("a file", func(t *testing.T) {
+		held, err := HoldName(t.Context(), filepath.Join(dir, "folder/file"), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		if held.Kind() != KindFile {
+			t.Errorf("kind %v, want a file", held.Kind())
+		}
+	})
+}
+
+// The kernel counts the links in a whole path, so stopping at the last one must
+// not start the count again.
+func TestFollowKeepsTheCountOfLinks(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "file"), "", 0o644)
+	link(t, ".", filepath.Join(dir, "here"))
+	link(t, "file", filepath.Join(dir, "last"))
+	for before, want := range map[int]error{maxLinks - 1: nil, maxLinks: ErrLinks} {
+		path := dir + strings.Repeat("/here", before) + "/last"
+		if _, err := os.Stat(path); (err == nil) != (want == nil) {
+			t.Fatalf("%d links before the last: the kernel says %v", before, err)
+		}
+		held, err := HoldName(t.Context(), path, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = held.Follow(t.Context()); !errors.Is(err, want) {
+			t.Errorf("%d links before the last: %v, want %v", before, err, want)
+		}
+		held.Close()
+	}
 }
 
 func TestHoldSaysWhenItMayNotLook(t *testing.T) {
@@ -200,6 +277,70 @@ func TestReadGetsTheFileThatWasChecked(t *testing.T) {
 	}
 }
 
+// A lookup can already reach another machine, so a link that leaves is found out
+// before anything outside is looked up, and not from what the lookup says.
+func TestNothingOutsideIsLookedUp(t *testing.T) {
+	dir := t.TempDir()
+	repo := mkdir(t, filepath.Join(dir, "real"))
+	link(t, repo, filepath.Join(dir, "repo"))
+	mkdir(t, filepath.Join(dir, "outside"))
+	tree := mkdir(t, filepath.Join(repo, "tree"))
+	for name, target := range map[string]string{
+		"there": "../../outside", "not-there": "../../gone", "from-the-root": "/gone/x",
+		"back": filepath.Join(dir, "repo/tree"), "another-way": dir + "/outside/../repo/tree",
+	} {
+		link(t, target, filepath.Join(tree, name))
+	}
+	link(t, "../outside", filepath.Join(repo, "away"))
+
+	// Only the way to the repository may be looked up: once for the path as it was
+	// written, and once more for the link that is part of it.
+	looked := map[string]int{}
+	h := hooks{beforeLook: func(place string) {
+		looked[place]++
+		if !isWithin(place, repo) && (!isWithin(filepath.Join(dir, "repo"), place) || looked[place] > 2) {
+			t.Errorf("looked up %s", place)
+		}
+	}}
+	within := filepath.Join(dir, "repo")
+	held, err := holdWith(t.Context(), lookup{path: filepath.Join(dir, "repo/tree"), within: within, stopAtLink: true}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	var counts []int
+	n, err := held.Leaving(t.Context(), func(count int) { counts = append(counts, count) })
+	if err != nil || n != 4 || !slices.Equal(counts, []int{1, 2, 3, 4}) {
+		t.Errorf("%d links leave, %v, counted %v, want 4", n, err, counts)
+	}
+
+	clear(looked)
+	away, err := holdWith(t.Context(), lookup{path: filepath.Join(dir, "repo/away"), within: within, stopAtLink: true}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer away.Close()
+	if err = away.Follow(t.Context()); !errors.Is(err, ErrLeaves) {
+		t.Errorf("following a link out: %v, want %v", err, ErrLeaves)
+	}
+}
+
+func TestLeavingStopsWhenCanceled(t *testing.T) {
+	dir := t.TempDir()
+	link(t, "/a", filepath.Join(dir, "a"))
+	link(t, "/b", filepath.Join(dir, "b"))
+	held, err := HoldName(t.Context(), dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	n, err := held.Leaving(ctx, func(int) { cancel() })
+	if n != 1 || !errors.Is(err, context.Canceled) {
+		t.Errorf("%d links leave, %v, want 1 and %v", n, err, context.Canceled)
+	}
+}
+
 func TestHoldLeavesNothingOpen(t *testing.T) {
 	dir := t.TempDir()
 	mkdir(t, filepath.Join(dir, "a/b"))
@@ -216,6 +357,38 @@ func TestHoldLeavesNothingOpen(t *testing.T) {
 	for range 20 {
 		expectHold(t, filepath.Join(dir, "link"), KindDirectory, nil)
 		expectHold(t, filepath.Join(dir, "dangling"), 0, ErrMissing)
+		for _, name := range []string{"link", "dangling"} {
+			held, err := HoldName(t.Context(), filepath.Join(dir, name), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = held.Follow(t.Context()); err != nil && !errors.Is(err, ErrMissing) {
+				t.Fatal(err)
+			}
+			held.Close()
+			unfollowed, err := HoldName(t.Context(), filepath.Join(dir, name), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			unfollowed.Close()
+		}
+	}
+	inside := mkdir(t, filepath.Join(dir, "a/tree/sub"))
+	link(t, "../../b", filepath.Join(inside, "in"))
+	link(t, filepath.Join(dir, "a/b"), filepath.Join(inside, "by-the-root"))
+	link(t, "../../../link", filepath.Join(inside, "out"))
+	for range 20 {
+		held, err := HoldName(t.Context(), filepath.Join(dir, "a/tree"), filepath.Join(dir, "a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, leavingErr := held.Leaving(t.Context(), func(int) {}); leavingErr != nil || n != 1 {
+			t.Errorf("%d links leave, %v, want 1", n, leavingErr)
+		}
+		held.Close()
+		if _, err = HoldName(t.Context(), filepath.Join(inside, "out/x"), inside); !errors.Is(err, ErrLeaves) {
+			t.Errorf("a path that leaves: %v, want %v", err, ErrLeaves)
+		}
 	}
 	if after := count(); after != before {
 		t.Errorf("%d open before, %d after", before, after)

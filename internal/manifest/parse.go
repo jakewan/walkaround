@@ -101,7 +101,7 @@ func parseManifest(node *yaml.Node) (Manifest, error) {
 }
 
 func parseCheck(node *yaml.Node) (Check, error) {
-	f, err := fieldsOf(node, "a check", "name", "kind", "group", "items", "severity", "remedy")
+	f, err := fieldsOf(node, "a check", "name", "kind", "group", "when", "items", "severity", "remedy")
 	if err != nil {
 		return Check{}, err
 	}
@@ -116,6 +116,11 @@ func parseCheck(node *yaml.Node) (Check, error) {
 	}
 	if _, err = choice(f, "kind", "path"); err != nil {
 		return Check{}, err
+	}
+	if f.has("when") {
+		if c.When, err = parseCondition(f.values["when"]); err != nil {
+			return Check{}, err
+		}
 	}
 	list, err := f.list("items")
 	if err != nil {
@@ -143,39 +148,82 @@ func parseCheck(node *yaml.Node) (Check, error) {
 	return c, f.refuseImpossible(possible)
 }
 
+func parseCondition(node *yaml.Node) (*Condition, error) {
+	f, err := fieldsOf(node, "a condition", "path", "label", "target")
+	if err != nil {
+		return nil, err
+	}
+	var c Condition
+	if c.Path, c.Label, err = f.labeledPath(); err != nil {
+		return nil, err
+	}
+	if f.has("target") {
+		if c.Target, err = f.path("target"); err != nil {
+			return nil, err
+		}
+	}
+	return &c, nil
+}
+
 func parseItem(node *yaml.Node, check fields) (Item, error) {
-	f, err := fieldsOf(node, "an item", "path", "label", "type", "executable", "not-empty", "severity", "remedy")
+	f, err := fieldsOf(node, "an item", "path", "label", "absent", "type", "not-a-link", "target", "executable", "mode", "not-empty", "links-stay-in", "severity", "remedy")
 	if err != nil {
 		return Item{}, err
 	}
 	var i Item
-	if i.Path, err = f.text("path"); err != nil {
+	if i.Path, i.Label, err = f.labeledPath(); err != nil {
 		return Item{}, err
 	}
-	if !isPath(i.Path) {
-		return Item{}, refuse(f.values["path"], `a path must start with / or ~/ and have no empty, "." or ".." part`)
+	if i.Absent, err = f.flag("absent"); err != nil {
+		return Item{}, err
 	}
-	if f.has("label") {
-		if i.Label, err = f.text("label"); err != nil {
-			return Item{}, err
+	if i.Absent {
+		for _, field := range []string{"type", "not-a-link", "target", "executable", "mode", "not-empty", "links-stay-in"} {
+			if f.has(field) {
+				return Item{}, refuse(f.values[field], "absent cannot be combined with %s", field)
+			}
 		}
 	}
 	if f.has("type") {
-		if i.Type, err = choice(f, "type", File, Directory); err != nil {
+		if i.Type, err = choice(f, "type", File, Directory, Link); err != nil {
+			return Item{}, err
+		}
+	}
+	if i.NotALink, err = f.flag("not-a-link"); err != nil {
+		return Item{}, err
+	}
+	if f.has("target") {
+		if i.Target, err = f.path("target"); err != nil {
 			return Item{}, err
 		}
 	}
 	if i.Executable, err = f.flag("executable"); err != nil {
 		return Item{}, err
 	}
+	if f.has("mode") {
+		if i.Mode, err = f.mode("mode"); err != nil {
+			return Item{}, err
+		}
+	}
 	if i.NotEmpty, err = f.flag("not-empty"); err != nil {
 		return Item{}, err
+	}
+	if f.has("links-stay-in") {
+		if i.LinksStayIn, err = f.path("links-stay-in"); err != nil {
+			return Item{}, err
+		}
+		if i.LinksStayIn == "/" {
+			return Item{}, refuse(f.values["links-stay-in"], "nothing can leave /, so links-stay-in needs another folder")
+		}
+		if i.Path != i.LinksStayIn && !strings.HasPrefix(i.Path, i.LinksStayIn+"/") {
+			return Item{}, refuse(f.values["links-stay-in"], "links-stay-in must be the path itself or a folder above it, written the same way")
+		}
 	}
 	for _, implied := range []struct {
 		field string
 		asked bool
 		by    Type
-	}{{"executable", i.Executable, File}, {"not-empty", i.NotEmpty, Directory}} {
+	}{{"target", i.Target != "", Link}, {"executable", i.Executable, File}, {"not-empty", i.NotEmpty, Directory}, {"links-stay-in", i.LinksStayIn != "", Directory}} {
 		if !implied.asked {
 			continue
 		}
@@ -183,6 +231,13 @@ func parseItem(node *yaml.Node, check fields) (Item, error) {
 			return Item{}, refuse(f.values[implied.field], "%s is only for a %s", implied.field, implied.by)
 		}
 		i.Type = implied.by
+	}
+	if i.Type == Link {
+		for _, field := range []string{"not-a-link", "mode"} {
+			if f.has(field) {
+				return Item{}, refuse(f.values[field], "%s is not for a link", field)
+			}
+		}
 	}
 
 	possible := map[Code]bool{}
@@ -312,6 +367,38 @@ func (f fields) text(field string) (string, error) {
 		return "", refuse(value, "%s must be one line of printable text", field)
 	}
 	return text, nil
+}
+
+func (f fields) labeledPath() (path, label string, err error) {
+	if path, err = f.path("path"); err != nil {
+		return "", "", err
+	}
+	if f.has("label") {
+		label, err = f.text("label")
+	}
+	return path, label, err
+}
+
+func (f fields) path(field string) (string, error) {
+	path, err := f.text(field)
+	if err != nil {
+		return "", err
+	}
+	if !isPath(path) {
+		return "", refuse(f.values[field], `%s must start with / or ~/ and have no empty, "." or ".." part`, field)
+	}
+	return path, nil
+}
+
+// mode reads permissions. Without quotes YAML takes them for a number, so the
+// refusal shows how to write them.
+func (f fields) mode(field string) (string, error) {
+	value := f.values[field]
+	notOctal := func(r rune) bool { return r < '0' || r > '7' }
+	if value.Kind != yaml.ScalarNode || value.Tag != "!!str" || len(value.Value) != 4 || strings.ContainsFunc(value.Value, notOctal) {
+		return "", refuse(value, `%s must be four octal digits in quotes, such as "0600"`, field)
+	}
+	return value.Value, nil
 }
 
 // name reads something that can be typed as an argument.

@@ -4,6 +4,7 @@ package check
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -22,11 +23,15 @@ const (
 // State is how a check turned out.
 type State string
 
-// The states of a check. One that could not be answered is never OK.
+// The states of a check. One that could not be answered, or that was not run, is
+// never OK.
 const (
 	OK           State = "ok"
 	Problem      State = "problem"
 	CouldNotTell State = "could-not-tell"
+	// NotRun is for a check whose condition is not met. It has no severity and no
+	// findings.
+	NotRun State = "not-run"
 )
 
 // Result is what one check found.
@@ -57,21 +62,35 @@ func Failed(results []Result) bool {
 // Run runs every check and returns the results in the same order. home is what
 // ~ stands for.
 func Run(ctx context.Context, checks []manifest.Check, home string) []Result {
-	return runEach(ctx, checks, limit, func(ctx context.Context, item manifest.Item) *Finding {
-		return look(ctx, item, home)
+	return runEach(ctx, checks, limit, asker{
+		look: func(ctx context.Context, item manifest.Item, tell func([]Finding)) {
+			look(ctx, item, home, tell)
+		},
+		holds: func(ctx context.Context, when manifest.Condition) (bool, error) {
+			return holds(ctx, when, home)
+		},
 	})
 }
 
-type looker func(context.Context, manifest.Item) *Finding
+// asker is how a check's questions are put to the machine.
+type asker struct {
+	look  looker
+	holds func(ctx context.Context, when manifest.Condition) (bool, error)
+}
 
-func runEach(ctx context.Context, checks []manifest.Check, limit time.Duration, look looker) []Result {
+// looker tells of everything wrong with one path, each time replacing what it
+// last told. Telling is the only way to report a finding, so that none is kept
+// back to be lost when time runs out.
+type looker func(ctx context.Context, item manifest.Item, tell func([]Finding))
+
+func runEach(ctx context.Context, checks []manifest.Check, limit time.Duration, ask asker) []Result {
 	results := make([]Result, len(checks))
 	slots := make(chan struct{}, atOnce)
 	done := make(chan struct{})
 	for i, c := range checks {
 		go func() {
 			slots <- struct{}{}
-			results[i] = result(c, runOne(ctx, c, limit, look))
+			results[i] = result(c, runOne(ctx, c, limit, ask))
 			<-slots
 			done <- struct{}{}
 		}()
@@ -82,52 +101,89 @@ func runEach(ctx context.Context, checks []manifest.Check, limit time.Duration, 
 	return results
 }
 
+// progress is all that a check has found by some point.
+type progress struct {
+	findings []Finding
+	// notRun is for a check whose condition is not met.
+	notRun bool
+	done   bool
+}
+
 // runOne answers in time even when the check does not. What it leaves behind
 // is stuck in the system, and nothing can be done for it but to stop waiting.
-func runOne(ctx context.Context, c manifest.Check, limit time.Duration, look looker) []Finding {
+func runOne(ctx context.Context, c manifest.Check, limit time.Duration, ask asker) progress {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	// Room for every finding, so that sending never waits.
-	found := make(chan Finding, len(c.Items)+1)
+	// It always holds the latest, except for the moment it takes to replace it.
+	// So taking from it waits for that, and never finds nothing there.
+	latest := make(chan progress, 1)
+	latest <- progress{}
+	stopped := make(chan struct{})
 	go func() {
-		defer close(found)
-		defer func() {
-			// What it crashed on can hold anything, so none of it is shown.
-			if recover() != nil {
-				found <- unfinished(c, "The check crashed.")
-			}
-		}()
-		for _, item := range c.Items {
-			finding := look(ctx, item)
-			if ctx.Err() != nil && (finding == nil || finding.Code == manifest.CouldNotTell) {
-				// It was told to stop, which is not an answer about the item.
-				return
-			}
-			if finding != nil {
-				found <- *finding
-			}
-		}
+		defer close(stopped)
+		work(ctx, c, ask, func(p progress) {
+			<-latest
+			latest <- p
+		})
 	}()
 
-	var findings []Finding
-	for {
-		select {
-		case finding, more := <-found:
-			if more {
-				findings = append(findings, finding)
-				continue
-			}
-			if ctx.Err() == nil {
-				return findings
-			}
-		case <-ctx.Done():
-			// Both can be ready at once, so take what was already found.
-			for len(found) > 0 {
-				findings = append(findings, <-found)
-			}
-		}
-		return append(findings, unfinished(c, "The check did not finish in time."))
+	select {
+	case <-stopped:
+	case <-ctx.Done():
 	}
+	last := <-latest
+	// Put back, or a check that is only slow would wait here for good, holding
+	// files open.
+	latest <- last
+	if !last.done {
+		last.findings = slices.Concat(last.findings, []Finding{unfinished(c, "The check did not finish in time.")})
+	}
+	return last
+}
+
+// work looks at each item in turn, where the check's condition is met. It sends
+// all it has found each time that changes, until it is told to stop. From then on
+// not being able to tell can be only that, which says nothing about the item.
+func work(ctx context.Context, c manifest.Check, ask asker, send func(progress)) {
+	// before is what earlier items found, and now adds the one being looked at.
+	// Each send has a slice of its own, since the last can still be being read.
+	var before, now []Finding
+	defer func() {
+		// What it crashed on can hold anything, so none of it is shown.
+		if recover() != nil {
+			send(progress{findings: slices.Concat(now, []Finding{unfinished(c, "The check crashed.")}), done: true})
+		}
+	}()
+	tell := func(more []Finding) {
+		if ctx.Err() == nil {
+			now = slices.Concat(before, more)
+			send(progress{findings: now})
+		}
+	}
+	if c.When != nil {
+		met, err := ask.holds(ctx, *c.When)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			finding := unfinished(c, "decides whether this check runs, and could not be checked: "+reason(err))
+			finding.Subject = shown(c.When.Path, c.When.Label)
+			send(progress{findings: []Finding{finding}, done: true})
+			return
+		}
+		if !met {
+			send(progress{notRun: true, done: true})
+			return
+		}
+	}
+	for _, item := range c.Items {
+		ask.look(ctx, item, tell)
+		if ctx.Err() != nil {
+			return
+		}
+		before = now
+	}
+	send(progress{findings: now, done: true})
 }
 
 // unfinished takes the most severe outcome any of the check's items has for
@@ -142,9 +198,12 @@ func unfinished(c manifest.Check, says string) Finding {
 	return Finding{Code: manifest.CouldNotTell, Says: says, Outcome: worst}
 }
 
-func result(c manifest.Check, findings []Finding) Result {
-	r := Result{Name: c.Name, Group: c.Group, State: OK, Findings: findings}
-	for _, finding := range findings {
+func result(c manifest.Check, end progress) Result {
+	r := Result{Name: c.Name, Group: c.Group, State: OK, Findings: end.findings}
+	if end.notRun {
+		r.State = NotRun
+	}
+	for _, finding := range end.findings {
 		if finding.Code != manifest.CouldNotTell {
 			r.State = Problem
 		} else if r.State == OK {
@@ -157,63 +216,215 @@ func result(c manifest.Check, findings []Finding) Result {
 	return r
 }
 
-// look returns what is wrong with one path, or nil.
-func look(ctx context.Context, item manifest.Item, home string) *Finding {
-	find := func(code manifest.Code, says string) *Finding {
-		subject := item.Path
-		if item.Label != "" {
-			subject = item.Label
-		}
-		return &Finding{Code: code, Subject: subject, Says: says, Outcome: item.Outcomes[code]}
+// look is the looker that asks this machine.
+func look(ctx context.Context, item manifest.Item, home string, tell func([]Finding)) {
+	if held := reach(ctx, item, home, tell); held != nil {
+		defer held.Close()
+		examine(ctx, item, held, tell)
 	}
-	cannotTell := func(err error) *Finding {
-		return find(manifest.CouldNotTell, "could not be checked: "+reason(err))
-	}
+}
 
-	path := item.Path
-	if rest, fromHome := strings.CutPrefix(path, "~/"); fromHome {
-		if !strings.HasPrefix(home, "/") {
-			return find(manifest.CouldNotTell, "could not be checked: HOME does not say where the home directory is")
-		}
-		path = home + "/" + rest
+// reach holds what is at an item's path, if it is the kind of thing asked for.
+// Otherwise it holds nothing, having told why, or told nothing for a path that is
+// rightly absent.
+func reach(ctx context.Context, item manifest.Item, home string, tell func([]Finding)) *localpath.Held {
+	end := func(f Finding) *localpath.Held {
+		tell([]Finding{f})
+		return nil
 	}
-	held, err := localpath.Hold(ctx, path)
-	if errors.Is(err, localpath.ErrMissing) {
-		return find(manifest.Missing, "is missing")
+	path, pathErr := expand(item.Path, home)
+	within, withinErr := expand(item.LinksStayIn, home)
+	if err := errors.Join(pathErr, withinErr); err != nil {
+		return end(notTold(item, err))
 	}
+	held, err := localpath.HoldName(ctx, path, within)
 	if err != nil {
-		return cannotTell(err)
+		if item.Absent && errors.Is(err, localpath.ErrMissing) {
+			return nil
+		}
+		return end(unreached(item, err))
 	}
-	defer held.Close()
+	keep := false
+	defer func() {
+		if !keep {
+			held.Close()
+		}
+	}()
 
+	isLink := held.Kind() == localpath.KindLink
+	switch {
+	case item.Absent:
+		return end(found(item, manifest.Present, "is there but should not be"))
+	case isLink && item.NotALink:
+		return end(found(item, manifest.IsLink, "is a link"))
+	case !isLink && item.Type == manifest.Link:
+		return end(found(item, manifest.WrongType, "is not a link"))
+	}
+	if item.Target != "" {
+		matches, matchErr := holdsTarget(held, item.Target, home)
+		if matchErr != nil {
+			return end(notTold(item, matchErr))
+		}
+		if !matches {
+			return end(found(item, manifest.WrongTarget, "does not hold the expected target"))
+		}
+	}
+	if isLink {
+		if err = held.Follow(ctx); err != nil {
+			return end(unreached(item, err))
+		}
+	}
 	switch {
 	case item.Type == manifest.File && held.Kind() != localpath.KindFile:
-		return find(manifest.WrongType, "is not a file")
+		return end(found(item, manifest.WrongType, "is not a file"))
 	case item.Type == manifest.Directory && held.Kind() != localpath.KindDirectory:
-		return find(manifest.WrongType, "is not a directory")
+		return end(found(item, manifest.WrongType, "is not a directory"))
+	}
+	keep = true
+	return held
+}
+
+// examine answers every question asked of what was reached, each on its own, so
+// that a mild finding never hides a severe one. Each answer is told at once,
+// because the next question may never be answered.
+func examine(ctx context.Context, item manifest.Item, held *localpath.Held, tell func([]Finding)) {
+	var all []Finding
+	add := func(f Finding) {
+		all = append(all, f)
+		tell(all)
 	}
 	if item.Executable {
-		executable, err := held.Executable()
-		if err != nil {
-			return cannotTell(err)
+		if executable, err := held.Executable(); err != nil {
+			add(notTold(item, err))
+		} else if !executable {
+			add(found(item, manifest.NotExecutable, "is not executable"))
 		}
-		if !executable {
-			return find(manifest.NotExecutable, "is not executable")
+	}
+	if item.Mode != "" {
+		if mode := fmt.Sprintf("%04o", held.Mode()); mode != item.Mode {
+			add(found(item, manifest.WrongMode, "has mode "+mode+", not "+item.Mode))
 		}
 	}
 	if item.NotEmpty {
-		empty, err := held.Empty()
-		if err != nil {
-			return cannotTell(err)
-		}
-		if empty {
-			return find(manifest.Empty, "is empty")
+		if empty, err := held.Empty(); err != nil {
+			add(notTold(item, err))
+		} else if empty {
+			add(found(item, manifest.Empty, "is empty"))
 		}
 	}
-	return nil
+	if item.LinksStayIn != "" {
+		count, err := held.Leaving(ctx, func(count int) {
+			tell(slices.Concat(all, []Finding{found(item, manifest.LinkLeaves, leaves(count, true))}))
+		})
+		if count > 0 {
+			add(found(item, manifest.LinkLeaves, leaves(count, err != nil)))
+		}
+		if err != nil {
+			add(found(item, manifest.CouldNotTell, "could not be checked in full: "+reason(err)))
+		}
+	}
 }
 
-// reason passes on only the sentences localpath is known to fix.
+func found(item manifest.Item, code manifest.Code, says string) Finding {
+	return Finding{Code: code, Subject: shown(item.Path, item.Label), Says: says, Outcome: item.Outcomes[code]}
+}
+
+func notTold(item manifest.Item, err error) Finding {
+	return found(item, manifest.CouldNotTell, "could not be checked: "+reason(err))
+}
+
+// unreached says why nothing could be held at an item's path.
+func unreached(item manifest.Item, err error) Finding {
+	switch {
+	case errors.Is(err, localpath.ErrMissing):
+		return found(item, manifest.Missing, "is missing")
+	case errors.Is(err, localpath.ErrLeaves):
+		return found(item, manifest.LinkLeaves, leaves(1, false))
+	}
+	return notTold(item, err)
+}
+
+// leaves says how many links leave. more is for when there can be others.
+func leaves(count int, more bool) string {
+	atLeast := ""
+	if more {
+		atLeast = "at least "
+	}
+	if count == 1 {
+		return "has " + atLeast + "1 link that leads outside the folder it must stay in"
+	}
+	return fmt.Sprintf("has %s%d links that lead outside the folder they must stay in", atLeast, count)
+}
+
+// holdsTarget compares a link's own text with a target. It is asked only once
+// there is a link, so that not knowing home hides nothing that is plain without
+// it.
+func holdsTarget(link *localpath.Held, target, home string) (bool, error) {
+	want, err := expand(target, home)
+	if err != nil {
+		return false, err
+	}
+	actual, err := link.Target()
+	return err == nil && actual == want, err
+}
+
+// holds reports whether a condition is met. A target is compared as text and
+// never followed, so where the link leads does not matter.
+func holds(ctx context.Context, when manifest.Condition, home string) (bool, error) {
+	path, err := expand(when.Path, home)
+	if err != nil {
+		return false, err
+	}
+	held, err := localpath.HoldName(ctx, path, "")
+	if errors.Is(err, localpath.ErrMissing) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer held.Close()
+	isLink := held.Kind() == localpath.KindLink
+	if when.Target != "" {
+		if !isLink {
+			return false, nil
+		}
+		return holdsTarget(held, when.Target, home)
+	}
+	if isLink {
+		err = held.Follow(ctx)
+	}
+	if errors.Is(err, localpath.ErrMissing) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// shown is how a path is written in the output.
+func shown(path, label string) string {
+	if label != "" {
+		return label
+	}
+	return path
+}
+
+// errNoHome is a sentence reason may pass on.
+const errNoHome localpath.CannotTellError = "HOME does not say where the home directory is"
+
+// expand puts home in place of ~.
+func expand(path, home string) (string, error) {
+	rest, fromHome := strings.CutPrefix(path, "~/")
+	if !fromHome {
+		return path, nil
+	}
+	if !strings.HasPrefix(home, "/") {
+		return "", errNoHome
+	}
+	// A link's text is compared with the result, so a slash at the end of home
+	// must not double the one that follows.
+	return strings.TrimRight(home, "/") + "/" + rest, nil
+}
+
+// reason passes on only a sentence fixed in the source.
 func reason(err error) string {
 	var known localpath.CannotTellError
 	if errors.As(err, &known) {

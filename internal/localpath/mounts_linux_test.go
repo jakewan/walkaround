@@ -131,6 +131,35 @@ func TestHoldCrossesOnlyIntoLocalMounts(t *testing.T) {
 	expectHold(t, filepath.Join(local, "out-and-in"), KindFile, nil)
 }
 
+// A mount inside a tree is read only where it is local, and is never taken for
+// an empty folder where it is not.
+func TestLeavingCrossesOnlyIntoLocalMounts(t *testing.T) {
+	if !inPrivateMounts(t) {
+		return
+	}
+	dir := t.TempDir()
+	local := mkdir(t, filepath.Join(dir, "local"))
+	mountOn(t, "tmpfs", local)
+	link(t, "../file", filepath.Join(local, "in"))
+	link(t, "/gone", filepath.Join(local, "out"))
+	leaving := func(h hooks) (int, error) {
+		held, err := holdWith(t.Context(), lookup{path: dir, within: dir}, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		return held.Leaving(t.Context(), func(int) {})
+	}
+	if n, err := leaving(hooks{}); n != 1 || err != nil {
+		t.Errorf("with a local mount: %d, %v, want 1", n, err)
+	}
+	other := mkdir(t, filepath.Join(dir, "other"))
+	mountOn(t, unlisted, other)
+	if n, err := leaving(neverAsked(t, other)); n != 1 || !errors.Is(err, ErrNotLocal) {
+		t.Errorf("with one that is not: %d, %v, want 1 and %v", n, err, ErrNotLocal)
+	}
+}
+
 func TestHoldNoticesAMountThatAppears(t *testing.T) {
 	if !inPrivateMounts(t) {
 		return

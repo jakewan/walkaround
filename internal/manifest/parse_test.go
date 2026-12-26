@@ -55,6 +55,48 @@ checks:
 	}
 }
 
+func TestParseReadsACondition(t *testing.T) {
+	for when, want := range map[string]Condition{
+		"{ path: ~/a }": {Path: "~/a"},
+		"{ path: /a, label: the link, target: ~/b }": {Path: "/a", Label: "the link", Target: "~/b"},
+	} {
+		m, err := Parse([]byte(manifestWith("when: " + when)))
+		if err != nil {
+			t.Errorf("%s: %v", when, err)
+			continue
+		}
+		if got := m.Checks[0].When; got == nil || *got != want {
+			t.Errorf("%s: got %+v, want %+v", when, got, want)
+		}
+	}
+}
+
+// Every question asked adds what it can find, and nothing else does.
+func TestParseGivesEachItemItsCodes(t *testing.T) {
+	tests := []struct {
+		fields string
+		want   []Code
+	}{
+		{"", []Code{Missing, CouldNotTell}},
+		{"absent: true", []Code{Present, CouldNotTell}},
+		{"not-a-link: true", []Code{Missing, IsLink, CouldNotTell}},
+		{`mode: "0600"`, []Code{Missing, WrongMode, CouldNotTell}},
+		{"links-stay-in: ~/a", []Code{Missing, WrongType, LinkLeaves, CouldNotTell}},
+		{"type: link", []Code{Missing, WrongType, CouldNotTell}},
+		{"target: ~/b", []Code{Missing, WrongType, WrongTarget, CouldNotTell}},
+	}
+	for _, tt := range tests {
+		m, err := Parse([]byte(manifestWith("items: [{ path: ~/a, " + tt.fields + " }]")))
+		if err != nil {
+			t.Errorf("%s: %v", tt.fields, err)
+			continue
+		}
+		if got := m.Checks[0].Items[0].codes(); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: codes %v, want %v", tt.fields, got, tt.want)
+		}
+	}
+}
+
 func TestCouldNotTellTakesTheOnlySeverityThereIs(t *testing.T) {
 	m, err := Parse([]byte(manifestWith("severity: { missing: warn }")))
 	if err != nil {
@@ -128,7 +170,32 @@ func TestParseRefuses(t *testing.T) {
 		{name: "a path with an empty part", yaml: manifestWith("items: [{ path: /a//b }]"), line: 6, want: "empty"},
 		{name: "a path that ends in a slash", yaml: manifestWith("items: [{ path: /a/ }]"), line: 6, want: "empty"},
 		{name: "another user's home", yaml: manifestWith("items: [{ path: ~other/a }]"), line: 6, want: "must start with /"},
-		{name: "an unknown type", yaml: manifestWith("items: [{ path: /a, type: pipe }]"), line: 6, want: "file or directory"},
+		{name: "an unknown type", yaml: manifestWith("items: [{ path: /a, type: pipe }]"), line: 6, want: "file or directory or link"},
+		{name: "something absent that is also asked about", yaml: manifestWith("items: [{ path: /a, absent: true, type: file }]"), line: 6, want: "absent cannot be combined with type"},
+		{name: "a link that must not be one", yaml: manifestWith("items: [{ path: /a, type: link, not-a-link: true }]"), line: 6, want: "not-a-link is not for a link"},
+		{name: "a file with a target", yaml: manifestWith("items: [{ path: /a, type: file, target: /b }]"), line: 6, want: "target is only for a link"},
+		{name: "a target that must not be a link", yaml: manifestWith("items: [{ path: /a, target: /b, not-a-link: true }]"), line: 6, want: "not-a-link is not for a link"},
+		{name: "a link that must be executable", yaml: manifestWith("items: [{ path: /a, type: link, executable: true }]"), line: 6, want: "executable is only for a file"},
+		{name: "a mode without quotes", yaml: manifestWith(`items: [{ path: /a, mode: 0600 }]`), line: 6, want: `mode must be four octal digits in quotes, such as "0600"`},
+		{name: "a mode of three digits", yaml: manifestWith(`items: [{ path: /a, mode: "600" }]`), line: 6, want: `mode must be four octal digits in quotes, such as "0600"`},
+		{name: "a mode that is not octal", yaml: manifestWith(`items: [{ path: /a, mode: "0800" }]`), line: 6, want: `mode must be four octal digits in quotes, such as "0600"`},
+		{name: "a mode of letters", yaml: manifestWith(`items: [{ path: /a, mode: rw-- }]`), line: 6, want: `mode must be four octal digits in quotes, such as "0600"`},
+		{name: "a mode for a link", yaml: manifestWith(`items: [{ path: /a, type: link, mode: "0600" }]`), line: 6, want: `mode is not for a link`},
+		{name: "a mode for something absent", yaml: manifestWith(`items: [{ path: /a, absent: true, mode: "0600" }]`), line: 6, want: `absent cannot be combined with mode`},
+		{name: "staying in the root", yaml: manifestWith(`items: [{ path: /a, links-stay-in: / }]`), line: 6, want: `nothing can leave /`},
+		{name: "staying in another folder", yaml: manifestWith(`items: [{ path: /a/b, links-stay-in: /a/c }]`), line: 6, want: `must be the path itself or a folder above it, written the same way`},
+		{name: "staying in a name that only starts the same", yaml: manifestWith(`items: [{ path: /ab, links-stay-in: /a }]`), line: 6, want: `must be the path itself`},
+		{name: "staying in a home written another way", yaml: manifestWith(`items: [{ path: /home/a/b, links-stay-in: ~/a }]`), line: 6, want: `must be the path itself`},
+		{name: "a file whose links stay", yaml: manifestWith(`items: [{ path: /a, type: file, links-stay-in: /a }]`), line: 6, want: `links-stay-in is only for a directory`},
+		{name: "a link whose links stay", yaml: manifestWith(`items: [{ path: /a, type: link, links-stay-in: /a }]`), line: 6, want: `links-stay-in is only for a directory`},
+		{name: "something absent whose links stay", yaml: manifestWith(`items: [{ path: /a, absent: true, links-stay-in: /a }]`), line: 6, want: `absent cannot be combined with links-stay-in`},
+		{name: "a condition with no path", yaml: manifestWith("when: { label: x }"), line: 7, want: "path is missing"},
+		{name: "a condition that is a list", yaml: manifestWith("when: [{ path: /a }]"), line: 7, want: "a condition must be a set of fields"},
+		{name: "a condition nothing knows", yaml: manifestWith("when: { path: /a, type: file }"), line: 7, want: "a condition has no such field"},
+		{name: "a condition with a relative path", yaml: manifestWith("when: { path: a }"), line: 7, want: "path must start with /"},
+		{name: "a condition with a relative target", yaml: manifestWith("when: { path: /a, target: b }"), line: 7, want: "target must start with /"},
+		{name: "a relative target", yaml: manifestWith("items: [{ path: /a, target: ../b }]"), line: 6, want: "target must start with /"},
+		{name: "a remedy for finding nothing where nothing is wanted", yaml: manifestWith("items: [{ path: /a, absent: true, remedy: { missing: x } }]"), line: 6, want: "nothing here can be found missing"},
 		{name: "a program that is a directory", yaml: manifestWith("items: [{ path: /a, type: directory, executable: true }]"), line: 6, want: "only for a file"},
 		{name: "a file with something in it", yaml: manifestWith("items: [{ path: /a, type: file, not-empty: true }]"), line: 6, want: "only for a directory"},
 		{name: "a program with something in it", yaml: manifestWith("items: [{ path: /a, executable: true, not-empty: true }]"), line: 6, want: "only for a directory"},

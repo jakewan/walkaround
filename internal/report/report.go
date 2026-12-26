@@ -13,7 +13,7 @@ import (
 )
 
 // jsonVersion changes when a program reading the JSON would have to.
-const jsonVersion = 1
+const jsonVersion = 2
 
 const indent = "      "
 
@@ -21,21 +21,21 @@ const indent = "      "
 // counting the rest. With all, it names every check.
 func Text(w io.Writer, results []check.Result, all bool) error {
 	var out strings.Builder
-	passed := 0
+	var passed, notRun []string
 	for _, r := range bySeverity(results) {
-		if r.State != check.OK {
+		switch r.State {
+		case check.OK:
+			passed = append(passed, fmt.Sprintf("%-6s%s\n", "OK", r.Name))
+		case check.NotRun:
+			notRun = append(notRun, fmt.Sprintf("%-6s%s (not run)\n", "-", r.Name))
+		default:
 			writeResult(&out, r)
-			continue
-		}
-		passed++
-		if all {
-			fmt.Fprintf(&out, "%-6s%s\n", "OK", r.Name)
 		}
 	}
-	if all && passed > 0 {
-		out.WriteString("\n")
+	if quiet := slices.Concat(passed, notRun); all && len(quiet) > 0 {
+		out.WriteString(strings.Join(quiet, "") + "\n")
 	}
-	out.WriteString(summary(len(results), passed) + "\n")
+	out.WriteString(summary(len(results), len(passed), len(notRun)) + "\n")
 	_, err := io.WriteString(w, out.String())
 	return err
 }
@@ -56,26 +56,38 @@ func writeResult(out *strings.Builder, r check.Result) {
 	out.WriteString("\n")
 }
 
-func summary(total, passed int) string {
-	checks := "checks"
-	if total == 1 {
-		checks = "check"
-	}
-	if passed == total {
-		if total == 1 {
-			return "The check passed."
-		}
+func summary(total, passed, notRun int) string {
+	switch {
+	case total == 1 && passed == 1:
+		return "The check passed."
+	case total == 1 && notRun == 1:
+		return "The check was not run, because its condition is not met."
+	case passed == total:
 		return fmt.Sprintf("All %d checks passed.", total)
+	case notRun == total:
+		return fmt.Sprintf("None of the %d checks were run, because their conditions are not met.", total)
 	}
-	verb := "need"
-	if total-passed == 1 {
-		verb = "needs"
+	checks := plural(total, "check", "checks")
+	line := ""
+	if problems := total - passed - notRun; problems > 0 {
+		line = fmt.Sprintf("%d of %d %s %s attention.", problems, total, checks, plural(problems, "needs", "need"))
+		if passed > 0 {
+			line += fmt.Sprintf(" %d passed.", passed)
+		}
+	} else {
+		line = fmt.Sprintf("%d of %d checks passed.", passed, total)
 	}
-	line := fmt.Sprintf("%d of %d %s %s attention.", total-passed, total, checks, verb)
-	if passed > 0 {
-		line += fmt.Sprintf(" %d passed.", passed)
+	if notRun > 0 {
+		line += fmt.Sprintf(" %d %s not run.", notRun, plural(notRun, "was", "were"))
 	}
 	return line
+}
+
+func plural(count int, one, many string) string {
+	if count == 1 {
+		return one
+	}
+	return many
 }
 
 func bySeverity(results []check.Result) []check.Result {
@@ -110,7 +122,7 @@ type jsonFinding struct {
 func JSON(w io.Writer, results []check.Result) error {
 	report := jsonReport{
 		Version: jsonVersion,
-		Summary: map[check.State]int{"checks": len(results), check.OK: 0, check.Problem: 0, check.CouldNotTell: 0},
+		Summary: map[check.State]int{"checks": len(results), check.OK: 0, check.Problem: 0, check.CouldNotTell: 0, check.NotRun: 0},
 		Checks:  make([]jsonCheck, 0, len(results)),
 	}
 	for _, r := range bySeverity(results) {

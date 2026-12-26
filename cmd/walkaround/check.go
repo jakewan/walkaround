@@ -23,6 +23,9 @@ func runCheck(ctx context.Context, args []string, env environment, stdout, stder
 	if err != nil {
 		return refuse(stderr, err.Error())
 	}
+	if asked.help {
+		return answer(stdout, help)
+	}
 	m, err := readManifest(ctx, asked.manifest, env)
 	if err != nil {
 		return say(stderr, err.Error(), exitUsage)
@@ -47,6 +50,7 @@ func runCheck(ctx context.Context, args []string, env environment, stdout, stder
 }
 
 type checkArgs struct {
+	help     bool
 	manifest string
 	all      bool
 	json     bool
@@ -62,6 +66,8 @@ func parseCheckArgs(args []string) (checkArgs, error) {
 		case arg == "--":
 			asked.names = append(asked.names, args[i+1:]...)
 			return asked, nil
+		case arg == "--help":
+			asked.help = true
 		case arg == "--all":
 			asked.all = true
 		case arg == "--json":

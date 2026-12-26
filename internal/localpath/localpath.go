@@ -16,6 +16,9 @@ import (
 // leads nowhere.
 var ErrMissing = errors.New("nothing is there")
 
+// ErrLeaves reports that a path leads out of the folder it must stay in.
+var ErrLeaves = errors.New("it leads outside the folder it must stay in")
+
 // CannotTellError is why a question about a path has no answer. Each one is a
 // fixed sentence, safe to print: a system's own message can carry a path.
 type CannotTellError string
@@ -36,12 +39,12 @@ const (
 // Kind is what a held path is.
 type Kind int
 
-// The kinds told apart. A link is never one of them, because links are
-// followed.
+// The kinds told apart. Only HoldName finds a link, because Hold follows them.
 const (
 	KindOther Kind = iota
 	KindFile
 	KindDirectory
+	KindLink
 )
 
 // Hold finds what is at path, following links, and holds it. The path must be
@@ -50,4 +53,15 @@ const (
 // The error is ErrMissing, a CannotTellError, or the context's own.
 func Hold(ctx context.Context, path string) (*Held, error) {
 	return hold(ctx, path)
+}
+
+// HoldName is Hold for the name itself: where the last part of path is a link,
+// it holds that link, which Follow can then follow without looking it up again.
+//
+// Where within is not empty, the error is ErrLeaves if anything past that folder
+// leads out of it, now or in Follow. A link may go out and come back only by the
+// way that was taken to the folder; nothing else outside it is looked up. within
+// is path itself or a folder above it, written the same way.
+func HoldName(ctx context.Context, path, within string) (*Held, error) {
+	return holdName(ctx, path, within)
 }

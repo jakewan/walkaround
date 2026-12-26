@@ -16,17 +16,38 @@ type Manifest struct {
 type Check struct {
 	Name  string
 	Group string
+	// When is nil for a check that always runs.
+	When  *Condition
 	Items []Item
+}
+
+// Condition is what must be so for a check to be run: that a path exists or,
+// with a target, that it is a link holding that one.
+type Condition struct {
+	Path string
+	// Label is shown in place of the path, where there is one.
+	Label string
+	// Target is the path the link must hold. It is never shown.
+	Target string
 }
 
 // Item is one path to look at.
 type Item struct {
 	Path string
 	// Label is shown in place of the path, where there is one.
-	Label      string
-	Type       Type
+	Label string
+	// Absent asks that nothing has this name, and goes with no other question.
+	Absent   bool
+	Type     Type
+	NotALink bool
+	// Target is the path a link must hold. It is never shown.
+	Target     string
 	Executable bool
-	NotEmpty   bool
+	// Mode is four octal digits, or empty where any will do.
+	Mode     string
+	NotEmpty bool
+	// LinksStayIn is Path or a folder above it. It is never shown.
+	LinksStayIn string
 	// Outcomes has an entry for every code this item can be found to have.
 	Outcomes map[Code]Outcome
 }
@@ -39,6 +60,7 @@ const (
 	AnyType   Type = ""
 	File      Type = "file"
 	Directory Type = "directory"
+	Link      Type = "link"
 )
 
 // Code names one way a path can need attention.
@@ -47,24 +69,41 @@ type Code string
 // The codes a path can be found to have.
 const (
 	Missing       Code = "missing"
+	Present       Code = "present"
 	WrongType     Code = "wrong-type"
+	IsLink        Code = "is-link"
+	WrongTarget   Code = "wrong-target"
 	NotExecutable Code = "not-executable"
+	WrongMode     Code = "wrong-mode"
 	Empty         Code = "empty"
+	LinkLeaves    Code = "link-leaves"
 	CouldNotTell  Code = "could-not-tell"
 )
 
-var codes = []Code{Missing, WrongType, NotExecutable, Empty, CouldNotTell}
+var codes = []Code{Missing, Present, WrongType, IsLink, WrongTarget, NotExecutable, WrongMode, Empty, LinkLeaves, CouldNotTell}
 
 // codes are those this item can be found to have.
 func (i Item) codes() []Code {
 	return slices.DeleteFunc(slices.Clone(codes), func(code Code) bool {
 		switch code {
+		case Missing:
+			return i.Absent
+		case Present:
+			return !i.Absent
 		case WrongType:
 			return i.Type == AnyType
+		case IsLink:
+			return !i.NotALink
+		case WrongTarget:
+			return i.Target == ""
 		case NotExecutable:
 			return !i.Executable
+		case WrongMode:
+			return i.Mode == ""
 		case Empty:
 			return !i.NotEmpty
+		case LinkLeaves:
+			return i.LinksStayIn == ""
 		}
 		return false
 	})

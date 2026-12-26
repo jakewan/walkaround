@@ -3,6 +3,7 @@ package localpath
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,9 +22,10 @@ const (
 // Held is something found at a path, held so that every later question is about
 // that very thing.
 type Held struct {
-	fd   int
-	proc *proc
-	stat unix.Statx_t
+	// place is what was found, and walk is how it was reached, so that a link can
+	// be followed from where it was read.
+	place
+	walk *walk
 }
 
 // proc is the kernel's own view of this process.
@@ -38,6 +40,9 @@ type place struct {
 	fd   int
 	name string
 	stat unix.Statx_t
+	// borrowed is for one that something else will close, or that was never
+	// opened.
+	borrowed bool
 }
 
 type walk struct {
@@ -47,71 +52,158 @@ type walk struct {
 	// held runs from the root to the part reached, so ".." goes back to a
 	// folder already checked rather than looking one up.
 	held []place
+	// links counts those followed, which maxLinks bounds.
+	links int
+	// fence is the folder that nothing past it may lead out of, if there is one.
+	fence *fence
+	// stopAtLink leaves a link in the last part of the path unfollowed.
+	stopAtLink bool
+}
+
+// fence is a folder that links must stay in, and the way that was taken to it.
+// Going back by that way needs no lookup, so nothing else outside is touched.
+type fence struct {
+	// folder is held from when it is reached, and is borrowed by every walk.
+	folder  place
+	reached bool
+	// passed has the full name of every folder and link on the way, with the text
+	// each link holds.
+	passed map[string]string
+}
+
+func (f *fence) holds(name string) bool {
+	return isWithin(name, f.folder.name)
+}
+
+// isWithin reports whether name is folder or something in it.
+func isWithin(name, folder string) bool {
+	return name == folder || strings.HasPrefix(name, strings.TrimSuffix(folder, "/")+"/")
 }
 
 // hooks let a test change the machine at a moment a real change could fall.
 type hooks struct {
 	afterList   func()
+	beforeLook  func(place string)
 	beforeCross func(place string)
 	beforeAsk   func(place string)
 }
 
-func hold(ctx context.Context, path string) (*Held, error) {
-	return holdWith(ctx, path, hooks{})
+// lookup is what to hold, and how.
+type lookup struct {
+	path string
+	// within is the path itself or a folder above it, written the same way, that
+	// nothing past it may lead out of. It is empty where anywhere will do.
+	within     string
+	stopAtLink bool
 }
 
-func holdWith(ctx context.Context, path string, h hooks) (*Held, error) {
-	if !strings.HasPrefix(path, "/") {
+func hold(ctx context.Context, path string) (*Held, error) {
+	return holdWith(ctx, lookup{path: path}, hooks{})
+}
+
+func holdName(ctx context.Context, path, within string) (*Held, error) {
+	return holdWith(ctx, lookup{path: path, within: within, stopAtLink: true}, hooks{})
+}
+
+func holdWith(ctx context.Context, l lookup, h hooks) (*Held, error) {
+	if !strings.HasPrefix(l.path, "/") || l.within != "" && !isWithin(l.path, l.within) {
 		return nil, ErrUnexpected
 	}
+	w, err := start(h)
+	if err != nil {
+		return nil, err
+	}
+	if err = w.look(ctx, l); err != nil {
+		w.close()
+		return nil, err
+	}
+	return &Held{place: w.at(), walk: w}, nil
+}
+
+func (w *walk) look(ctx context.Context, l lookup) error {
+	path := l.path
+	if l.within != "" {
+		w.fence = &fence{passed: map[string]string{}}
+		if rest := strings.TrimPrefix(path, l.within); rest != "" {
+			if err := w.to(ctx, l.within); err != nil {
+				return err
+			}
+			w.enclose()
+			path = strings.TrimPrefix(rest, "/")
+		}
+	}
+	w.stopAtLink = l.stopAtLink
+	if err := w.to(ctx, path); err != nil {
+		return err
+	}
+	if kindOf(w.at().stat) != KindLink {
+		w.enclose()
+	}
+	return nil
+}
+
+// enclose puts up the fence at the place reached, unless it is up already.
+func (w *walk) enclose() {
+	if w.fence == nil || w.fence.reached {
+		return
+	}
+	last := len(w.held) - 1
+	w.fence.folder, w.fence.reached = w.held[last], true
+	w.fence.folder.borrowed = true
+	w.held[last].borrowed = true
+}
+
+// start begins a walk at the root.
+func start(h hooks) (*walk, error) {
 	root, err := openat(unix.AT_FDCWD, "/", unix.O_PATH, 0)
 	if err != nil {
 		return nil, err
 	}
-	w := walk{hooks: h, held: []place{{fd: root, name: "/"}}}
-	defer func() { w.release(0) }()
-
 	p, err := openProc(root)
 	if err != nil {
+		closeFD(root)
 		return nil, err
 	}
-	found := false
-	defer func() {
-		if !found {
-			p.close()
-		}
-	}()
-	w.proc = p
-	if w.mounts, err = p.mounts(); err != nil {
+	w := &walk{proc: p, hooks: h, held: []place{{fd: root, name: "/"}}}
+	if err = w.confirmRoot(); err != nil {
+		w.close()
 		return nil, err
 	}
-	if h.afterList != nil {
-		h.afterList()
-	}
-
-	// Everything not on a mount of its own is taken to be on this one.
-	if err = p.confirm(w.mounts, "/", root); err != nil {
-		return nil, err
-	}
-	if w.held[0].stat, err = w.ask(root, "/"); err != nil {
-		return nil, err
-	}
-	if err = w.to(ctx, path); err != nil {
-		return nil, err
-	}
-
-	// Take the last part out of the walk, so releasing the walk leaves it held.
-	last := len(w.held) - 1
-	end := w.held[last]
-	w.held = w.held[:last]
-	found = true
-	return &Held{fd: end.fd, proc: p, stat: end.stat}, nil
+	return w, nil
 }
 
-// to walks path one part at a time.
+func (w *walk) confirmRoot() error {
+	var err error
+	if w.mounts, err = w.proc.mounts(); err != nil {
+		return err
+	}
+	if w.hooks.afterList != nil {
+		w.hooks.afterList()
+	}
+	// Everything not on a mount of its own is taken to be on this one.
+	root := w.held[0].fd
+	if err = w.proc.confirm(w.mounts, "/", root); err != nil {
+		return err
+	}
+	w.held[0].stat, err = w.ask(root, "/")
+	return err
+}
+
+func (w *walk) close() {
+	w.release(0)
+	if w.fence != nil && w.fence.reached {
+		closeFD(w.fence.folder.fd)
+	}
+	w.proc.close()
+}
+
+// to walks path one part at a time, from the root where it starts with a slash
+// and otherwise from the place reached.
 func (w *walk) to(ctx context.Context, path string) error {
+	if strings.HasPrefix(path, "/") {
+		w.release(1)
+	}
 	parts := strings.Split(path, "/")
-	links := 0
 	for len(parts) > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -124,7 +216,7 @@ func (w *walk) to(ctx context.Context, path string) error {
 		if part == "" {
 			continue
 		}
-		if part == "." || part == ".." {
+		if (part == "." || part == "..") && !w.outside() {
 			// The kernel asks this of every other part as it opens it.
 			if err := mayExecute(w.at().fd); err != nil {
 				return err
@@ -139,20 +231,14 @@ func (w *walk) to(ctx context.Context, path string) error {
 			}
 			continue
 		}
-		next, err := w.step(part)
+		target, err := w.enter(part, w.stopAtLink && len(parts) == 0)
 		if err != nil {
 			return err
 		}
-		if next.stat.Mode&unix.S_IFMT != unix.S_IFLNK {
-			w.held = append(w.held, next)
+		if target == "" {
 			continue
 		}
-		target, err := readLink(next.fd)
-		closeFD(next.fd)
-		if err != nil {
-			return err
-		}
-		if links++; links > maxLinks {
+		if w.links++; w.links > maxLinks {
 			return ErrLinks
 		}
 		if strings.HasPrefix(target, "/") {
@@ -160,7 +246,68 @@ func (w *walk) to(ctx context.Context, path string) error {
 		}
 		parts = append(strings.Split(target, "/"), parts...)
 	}
+	if w.outside() {
+		return ErrLeaves
+	}
 	return nil
+}
+
+// outside reports whether the walk is past its fence.
+func (w *walk) outside() bool {
+	return w.fence != nil && w.fence.reached && !w.fence.holds(w.at().name)
+}
+
+// enter goes on to name, or returns the text of a link there for the walk to
+// follow. With stopAtLink it goes on to the link itself.
+func (w *walk) enter(name string, stopAtLink bool) (string, error) {
+	full := w.fullName(name)
+	if w.outside() {
+		return w.back(full)
+	}
+	next, err := w.step(name)
+	if err != nil {
+		return "", err
+	}
+	if kindOf(next.stat) != KindLink || stopAtLink {
+		w.held = append(w.held, next)
+		w.pass(full, "")
+		return "", nil
+	}
+	target, err := readLink(next.fd)
+	closeFD(next.fd)
+	if err != nil {
+		return "", err
+	}
+	w.pass(full, target)
+	return target, nil
+}
+
+// pass notes a folder, or a link and its text, on the way to a fence.
+func (w *walk) pass(full, target string) {
+	if w.fence != nil && !w.fence.reached {
+		w.fence.passed[full] = target
+	}
+}
+
+// back goes on from outside the fence without looking anything up, which it can
+// only by the way that was taken to it.
+func (w *walk) back(full string) (string, error) {
+	if full == w.fence.folder.name {
+		w.held = append(w.held, w.fence.folder)
+		return "", nil
+	}
+	target, known := w.fence.passed[full]
+	if !known {
+		return "", ErrLeaves
+	}
+	if target == "" {
+		w.held = append(w.held, place{fd: -1, name: full, stat: unix.Statx_t{Mode: unix.S_IFDIR}, borrowed: true})
+	}
+	return target, nil
+}
+
+func (w *walk) fullName(name string) string {
+	return strings.TrimSuffix(w.at().name, "/") + "/" + name
 }
 
 func (w *walk) at() place { return w.held[len(w.held)-1] }
@@ -168,7 +315,9 @@ func (w *walk) at() place { return w.held[len(w.held)-1] }
 // release lets go of every place from index on.
 func (w *walk) release(index int) {
 	for _, p := range w.held[index:] {
-		closeFD(p.fd)
+		if !p.borrowed {
+			closeFD(p.fd)
+		}
 	}
 	w.held = w.held[:index]
 }
@@ -177,7 +326,10 @@ func (w *walk) release(index int) {
 // which would set off an automatic mount that O_PATH alone leaves waiting.
 func (w *walk) step(name string) (place, error) {
 	from := w.at()
-	full := strings.TrimSuffix(from.name, "/") + "/" + name
+	full := w.fullName(name)
+	if w.hooks.beforeLook != nil {
+		w.hooks.beforeLook(full)
+	}
 	listed := mountsAt(w.mounts, full)
 	if !allLocal(listed) {
 		return place{}, ErrNotLocal
@@ -235,13 +387,47 @@ func (w *walk) confirmCrossing(full string, fd int) error {
 }
 
 // Close lets go of it.
-func (h *Held) Close() {
-	closeFD(h.fd)
-	h.proc.close()
+func (h *Held) Close() { h.walk.close() }
+
+// Target is the text a link holds.
+func (h *Held) Target() (string, error) {
+	if h.Kind() != KindLink {
+		return "", ErrUnexpected
+	}
+	target, err := readLink(h.fd)
+	if err != nil {
+		return "", unanswered(err)
+	}
+	return target, nil
+}
+
+// Follow holds what a link leads to in place of the link. After an error there
+// is nothing left to do but close it.
+func (h *Held) Follow(ctx context.Context) error {
+	target, err := h.Target()
+	if err != nil {
+		return err
+	}
+	w := h.walk
+	w.pass(h.name, target)
+	if w.links++; w.links > maxLinks {
+		return ErrLinks
+	}
+	w.stopAtLink = false
+	w.release(len(w.held) - 1)
+	if err = w.to(ctx, target); err != nil {
+		return err
+	}
+	w.enclose()
+	h.place = w.at()
+	return nil
 }
 
 // Kind says what it is.
 func (h *Held) Kind() Kind { return kindOf(h.stat) }
+
+// Mode is its permissions, with the set-user, set-group and sticky bits.
+func (h *Held) Mode() uint32 { return uint32(h.stat.Mode) &^ unix.S_IFMT }
 
 // Executable reports whether this user may run it.
 func (h *Held) Executable() (bool, error) {
@@ -266,24 +452,117 @@ func mayExecute(fd int) error {
 
 // Empty reports whether a directory has nothing in it.
 func (h *Held) Empty() (bool, error) {
-	fd, err := openat(h.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY, unix.RESOLVE_NO_XDEV)
+	empty := true
+	err := list(h.fd, func([]string) bool {
+		empty = false
+		return false
+	})
+	return empty, err
+}
+
+// list hands over the names in a folder, some at a time, for as long as more
+// returns true. The folder's entries for itself and its parent are left out.
+func list(folder int, more func([]string) bool) error {
+	fd, err := openat(folder, ".", unix.O_RDONLY|unix.O_DIRECTORY, unix.RESOLVE_NO_XDEV)
 	if err != nil {
-		return false, unanswered(err)
+		return unanswered(err)
 	}
 	defer closeFD(fd)
 	buf := make([]byte, readSize)
 	for {
 		n, err := read(func() (int, error) { return unix.ReadDirent(fd, buf) })
+		if err != nil || n == 0 {
+			return err
+		}
+		if _, _, names := unix.ParseDirent(buf[:n], -1, nil); len(names) > 0 && !more(names) {
+			return nil
+		}
+	}
+}
+
+// Leaving counts the links in a directory's tree that lead out of the folder it
+// was held within, and hands each new count to soFar. Links are judged and
+// never entered. A broken one has left only if it points outside.
+//
+// An error is why part of the tree went unread. The count then still holds for
+// the rest of it.
+func (h *Held) Leaving(ctx context.Context, soFar func(count int)) (int, error) {
+	if h.walk.fence == nil {
+		return 0, ErrUnexpected
+	}
+	t := tree{walk: h.walk, soFar: soFar}
+	t.read(ctx)
+	if err := ctx.Err(); err != nil {
+		return t.leaving, err
+	}
+	return t.leaving, t.unread
+}
+
+// tree reads a directory's tree from where walk has reached.
+type tree struct {
+	walk    *walk
+	soFar   func(int)
+	leaving int
+	// unread is the first reason part of the tree could not be read.
+	unread error
+}
+
+func (t *tree) read(ctx context.Context) {
+	var names []string
+	t.note(list(t.walk.at().fd, func(some []string) bool {
+		names = append(names, some...)
+		return ctx.Err() == nil
+	}))
+	for _, name := range names {
+		if ctx.Err() != nil {
+			return
+		}
+		next, err := t.walk.step(name)
+		if errors.Is(err, ErrMissing) {
+			// It has gone since the folder was listed.
+			continue
+		}
 		if err != nil {
-			return false, err
+			t.note(err)
+			continue
 		}
-		if n == 0 {
-			return true, nil
+		t.walk.held = append(t.walk.held, next)
+		switch kindOf(next.stat) {
+		case KindDirectory:
+			t.read(ctx)
+		case KindLink:
+			t.judge(ctx, next.fd)
 		}
-		// The folder's entries for itself and its parent are not counted.
-		if _, count, _ := unix.ParseDirent(buf[:n], 1, nil); count > 0 {
-			return false, nil
-		}
+		t.walk.release(len(t.walk.held) - 1)
+	}
+}
+
+// judge follows a link on a walk of its own, which borrows what is held.
+func (t *tree) judge(ctx context.Context, link int) {
+	target, err := readLink(link)
+	if err != nil {
+		t.note(unanswered(err))
+		return
+	}
+	w := walk{proc: t.walk.proc, mounts: t.walk.mounts, hooks: t.walk.hooks, fence: t.walk.fence, links: 1}
+	// Its own copy, because going up and down again writes over what is there.
+	w.held = slices.Clone(t.walk.held[:len(t.walk.held)-1])
+	for i := range w.held {
+		w.held[i].borrowed = true
+	}
+	defer func() { w.release(0) }()
+	switch err = w.to(ctx, target); {
+	case errors.Is(err, ErrLeaves):
+		t.leaving++
+		t.soFar(t.leaving)
+	case !errors.Is(err, ErrMissing):
+		t.note(err)
+	}
+}
+
+func (t *tree) note(err error) {
+	if t.unread == nil {
+		t.unread = err
 	}
 }
 
@@ -297,7 +576,7 @@ func (h *Held) Read(limit int64) ([]byte, error) {
 	}
 	// The kernel's entry for a descriptor leads to the very file it holds, where
 	// the file's name could by now lead to another.
-	fd, err := openat(h.proc.fds, strconv.Itoa(h.fd), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	fd, err := openat(h.walk.proc.fds, strconv.Itoa(h.fd), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
 	if err != nil {
 		return nil, unanswered(err)
 	}
@@ -497,6 +776,8 @@ func kindOf(stat unix.Statx_t) Kind {
 		return KindFile
 	case unix.S_IFDIR:
 		return KindDirectory
+	case unix.S_IFLNK:
+		return KindLink
 	}
 	return KindOther
 }

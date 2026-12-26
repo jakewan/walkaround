@@ -35,7 +35,7 @@ attention.
 
   --manifest FILE  use FILE instead of $XDG_CONFIG_HOME/walkaround/manifest.yml,
                    or ~/.config/walkaround/manifest.yml where that is not set
-  --all            name the checks that passed too
+  --all            name the checks that passed, or were not run, too
   --json           write every result as JSON
   NAME             run only this check, or this group
 

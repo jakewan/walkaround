@@ -4,7 +4,7 @@ A command-line tool that checks a machine against a list you write, and shows yo
 
 Before a flight, a pilot walks around the aircraft with a checklist: look at everything on it, touch nothing. walkaround does that for a workstation. You describe what a healthy machine looks like in a manifest, and it tells you where yours differs.
 
-**It is early.** It can check files and directories, on Linux. On a Mac it builds, but cannot check anything yet.
+**It is early.** It can check files, directories and links, on Linux. On a Mac it builds, but cannot check anything yet.
 
 ## Use
 
@@ -40,22 +40,51 @@ FAIL  scripts
 
 ### What an item can ask
 
-A check's name is made of letters, digits, `-`, `_` and `.`. Every item has a `path`, starting with `/` or `~/` and not ending in `/`. Links are followed, and one that leads nowhere counts as missing. An item can also have:
+A check's name is made of letters, digits, `-`, `_` and `.`. Every item has a `path`, starting with `/` or `~/` and not ending in `/`. Links are followed, and one that leads nowhere counts as missing, except where the table says otherwise. An item can also have:
 
-| Field              | Asks that the path                       |
-| ------------------ | ---------------------------------------- |
-| `type: file`       | is a file                                |
-| `type: directory`  | is a directory                           |
-| `executable: true` | is a file you can run                    |
-| `not-empty: true`  | is a directory with something in it      |
+| Field                     | Asks that the path                                                               |
+| ------------------------- | -------------------------------------------------------------------------------- |
+| `type: file`              | is a file                                                                        |
+| `type: directory`         | is a directory                                                                   |
+| `type: link`              | is itself a link, and leads somewhere                                            |
+| `target: ~/dotfiles/x`    | is a link holding that path, and leads somewhere                                 |
+| `not-a-link: true`        | is not itself a link; one that leads nowhere is still a link                     |
+| `absent: true`            | is not there, not even as a link that leads nowhere                              |
+| `executable: true`        | is a file you can run                                                            |
+| `mode: "0600"`            | has exactly these permissions, as four octal digits in quotes                    |
+| `not-empty: true`         | is a directory with something in it                                              |
+| `links-stay-in: ~/a-repo` | is a directory, and neither it nor any link inside it leads out of that folder   |
 
-`label` is shown in place of a path that should stay private.
+`label` is shown in place of a path that should stay private. The output never says what a `target` or a `links-stay-in` folder is. That folder is part of the item's own path, though, so where it should stay private, give the item a `label`.
+
+- **`target` compares the link's own text,** with `~/` filled in. A relative link never matches, even one that leads to the right place, and neither does one whose text ends in `/`, unless it is only `/`. Where a link leads to another link, give the path it holds, not where the second one ends up.
+- **`links-stay-in` is the item's own path or a folder above it,** written the same way: both with `~/`, or both in full. A link may go out of the folder and back in only by the way the folder's own path goes. Links that leave are counted and not named, and a link that leads nowhere is fine unless it points outside.
+- **`links-stay-in` can pass wrongly on a locked encrypted folder.** Until a folder encrypted with Linux's own file encryption (fscrypt) is unlocked, the system gives its links as scrambled text. They look like links that lead nowhere, so one that leaves can go uncounted. Unlock the folder before relying on this check.
+- **`absent` also passes where the folder that would hold the path is missing.** Check that folder too, if it matters.
+- **`absent` goes with no other question,** and `type: link` and `target` only with each other.
+
+### Checks that do not always apply
+
+`when` runs a check only where a path exists or, with a `target`, only where the path is a link holding it:
+
+```yaml
+  - name: scanner
+    kind: path
+    when: { path: ~/scans }
+    items:
+      - path: ~/bin/sort-scans
+        executable: true
+    severity: warn
+    remedy: Link the script into place, and mark it executable.
+```
+
+Where the condition is not met, the check is "not run": it is counted apart from those that passed, and `--all` names it. Where walkaround cannot tell, the check is reported with its `could-not-tell` severity. The condition's path can have a `label` too. Its `target` is compared as an item's is, but where the link leads does not matter. So a `target` condition on a link that can never match is never met, and its check never runs.
 
 ### Severity and remedy
 
 `severity` is `fail`, `warn` or `info`, and only `fail` makes the run fail. `remedy` says what to do. Every item needs both: set them on the check, or on an item to replace the check's.
 
-Either can be one value, or one for each thing that can be found: `missing`, `wrong-type`, `not-executable`, `empty` and `could-not-tell`. Where an item's severities differ, `could-not-tell` needs its own.
+Either can be one value, or one for each thing that can be found: `missing`, `present`, `wrong-type`, `is-link`, `wrong-target`, `not-executable`, `wrong-mode`, `empty`, `link-leaves` and `could-not-tell`. Where an item's severities differ, `could-not-tell` needs its own.
 
 ### Is it safe to run?
 
