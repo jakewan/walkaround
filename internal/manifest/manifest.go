@@ -23,8 +23,13 @@ type Check struct {
 type Item struct {
 	Path string
 	// Label is shown in place of the path, where there is one.
-	Label      string
-	Type       Type
+	Label string
+	// Absent asks that nothing has this name, and goes with no other question.
+	Absent   bool
+	Type     Type
+	NotALink bool
+	// Target is the path a link must hold. It is never shown.
+	Target     string
 	Executable bool
 	NotEmpty   bool
 	// Outcomes has an entry for every code this item can be found to have.
@@ -39,6 +44,7 @@ const (
 	AnyType   Type = ""
 	File      Type = "file"
 	Directory Type = "directory"
+	Link      Type = "link"
 )
 
 // Code names one way a path can need attention.
@@ -47,20 +53,31 @@ type Code string
 // The codes a path can be found to have.
 const (
 	Missing       Code = "missing"
+	Present       Code = "present"
 	WrongType     Code = "wrong-type"
+	IsLink        Code = "is-link"
+	WrongTarget   Code = "wrong-target"
 	NotExecutable Code = "not-executable"
 	Empty         Code = "empty"
 	CouldNotTell  Code = "could-not-tell"
 )
 
-var codes = []Code{Missing, WrongType, NotExecutable, Empty, CouldNotTell}
+var codes = []Code{Missing, Present, WrongType, IsLink, WrongTarget, NotExecutable, Empty, CouldNotTell}
 
 // codes are those this item can be found to have.
 func (i Item) codes() []Code {
 	return slices.DeleteFunc(slices.Clone(codes), func(code Code) bool {
 		switch code {
+		case Missing:
+			return i.Absent
+		case Present:
+			return !i.Absent
 		case WrongType:
 			return i.Type == AnyType
+		case IsLink:
+			return !i.NotALink
+		case WrongTarget:
+			return i.Target == ""
 		case NotExecutable:
 			return !i.Executable
 		case Empty:

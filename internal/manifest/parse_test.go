@@ -55,6 +55,30 @@ checks:
 	}
 }
 
+// Every question asked adds what it can find, and nothing else does.
+func TestParseGivesEachItemItsCodes(t *testing.T) {
+	tests := []struct {
+		fields string
+		want   []Code
+	}{
+		{"", []Code{Missing, CouldNotTell}},
+		{"absent: true", []Code{Present, CouldNotTell}},
+		{"not-a-link: true", []Code{Missing, IsLink, CouldNotTell}},
+		{"type: link", []Code{Missing, WrongType, CouldNotTell}},
+		{"target: ~/b", []Code{Missing, WrongType, WrongTarget, CouldNotTell}},
+	}
+	for _, tt := range tests {
+		m, err := Parse([]byte(manifestWith("items: [{ path: ~/a, " + tt.fields + " }]")))
+		if err != nil {
+			t.Errorf("%s: %v", tt.fields, err)
+			continue
+		}
+		if got := m.Checks[0].Items[0].codes(); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: codes %v, want %v", tt.fields, got, tt.want)
+		}
+	}
+}
+
 func TestCouldNotTellTakesTheOnlySeverityThereIs(t *testing.T) {
 	m, err := Parse([]byte(manifestWith("severity: { missing: warn }")))
 	if err != nil {
@@ -128,7 +152,14 @@ func TestParseRefuses(t *testing.T) {
 		{name: "a path with an empty part", yaml: manifestWith("items: [{ path: /a//b }]"), line: 6, want: "empty"},
 		{name: "a path that ends in a slash", yaml: manifestWith("items: [{ path: /a/ }]"), line: 6, want: "empty"},
 		{name: "another user's home", yaml: manifestWith("items: [{ path: ~other/a }]"), line: 6, want: "must start with /"},
-		{name: "an unknown type", yaml: manifestWith("items: [{ path: /a, type: pipe }]"), line: 6, want: "file or directory"},
+		{name: "an unknown type", yaml: manifestWith("items: [{ path: /a, type: pipe }]"), line: 6, want: "file or directory or link"},
+		{name: "something absent that is also asked about", yaml: manifestWith("items: [{ path: /a, absent: true, type: file }]"), line: 6, want: "absent cannot be combined with type"},
+		{name: "a link that must not be one", yaml: manifestWith("items: [{ path: /a, type: link, not-a-link: true }]"), line: 6, want: "not-a-link is not for a link"},
+		{name: "a file with a target", yaml: manifestWith("items: [{ path: /a, type: file, target: /b }]"), line: 6, want: "target is only for a link"},
+		{name: "a target that must not be a link", yaml: manifestWith("items: [{ path: /a, target: /b, not-a-link: true }]"), line: 6, want: "not-a-link is not for a link"},
+		{name: "a link that must be executable", yaml: manifestWith("items: [{ path: /a, type: link, executable: true }]"), line: 6, want: "executable is only for a file"},
+		{name: "a relative target", yaml: manifestWith("items: [{ path: /a, target: ../b }]"), line: 6, want: "target must start with /"},
+		{name: "a remedy for finding nothing where nothing is wanted", yaml: manifestWith("items: [{ path: /a, absent: true, remedy: { missing: x } }]"), line: 6, want: "nothing here can be found missing"},
 		{name: "a program that is a directory", yaml: manifestWith("items: [{ path: /a, type: directory, executable: true }]"), line: 6, want: "only for a file"},
 		{name: "a file with something in it", yaml: manifestWith("items: [{ path: /a, type: file, not-empty: true }]"), line: 6, want: "only for a directory"},
 		{name: "a program with something in it", yaml: manifestWith("items: [{ path: /a, executable: true, not-empty: true }]"), line: 6, want: "only for a directory"},

@@ -25,7 +25,7 @@ func TestRunAnswersForEveryCheck(t *testing.T) {
 	}
 	release := make(chan struct{})
 	defer close(release)
-	look := func(_ context.Context, i manifest.Item) *Finding {
+	look := func(_ context.Context, i manifest.Item) []Finding {
 		switch i.Path {
 		case "/hang":
 			<-release
@@ -72,7 +72,7 @@ func TestRunKeepsWhatItFoundBeforeStopping(t *testing.T) {
 			first.Outcomes[manifest.CouldNotTell] = manifest.Outcome{Severity: manifest.Warn, Remedy: "Look."}
 			release := make(chan struct{})
 			defer close(release)
-			look := func(ctx context.Context, i manifest.Item) *Finding {
+			look := func(ctx context.Context, i manifest.Item) []Finding {
 				switch i.Path {
 				case "/hang":
 					<-release
@@ -81,9 +81,9 @@ func TestRunKeepsWhatItFoundBeforeStopping(t *testing.T) {
 				case "/slow":
 					// As a real lookup does, it stops when told to.
 					<-ctx.Done()
-					return &Finding{Code: manifest.CouldNotTell, Subject: i.Path, Outcome: i.Outcomes[manifest.CouldNotTell]}
+					return []Finding{{Code: manifest.CouldNotTell, Subject: i.Path, Outcome: i.Outcomes[manifest.CouldNotTell]}}
 				}
-				return &Finding{Code: manifest.Missing, Subject: i.Path, Outcome: i.Outcomes[manifest.Missing]}
+				return []Finding{{Code: manifest.Missing, Subject: i.Path, Outcome: i.Outcomes[manifest.Missing]}}
 			}
 			results := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{first, second}}}, 50*time.Millisecond, look)
 			r := results[0]
@@ -100,7 +100,7 @@ func TestRunHandlesMoreChecksThanItRunsAtOnce(t *testing.T) {
 	for i := range checks {
 		checks[i] = manifest.Check{Name: strings.Repeat("x", i+1), Items: []manifest.Item{item("/fine", manifest.Fail)}}
 	}
-	for i, r := range runEach(t.Context(), checks, limit, func(context.Context, manifest.Item) *Finding { return nil }) {
+	for i, r := range runEach(t.Context(), checks, limit, func(context.Context, manifest.Item) []Finding { return nil }) {
 		if r.Name != checks[i].Name || r.State != OK {
 			t.Errorf("result %d is %+v", i, r)
 		}
@@ -120,9 +120,9 @@ func TestResultPutsAProblemAboveNotKnowing(t *testing.T) {
 func TestLookWithoutAHome(t *testing.T) {
 	for _, home := range []string{"", "relative"} {
 		i := item("~/a", manifest.Warn)
-		finding := look(t.Context(), i, home)
-		if finding == nil || finding.Code != manifest.CouldNotTell || finding.Subject != "~/a" {
-			t.Errorf("home %q: %+v", home, finding)
+		found := look(t.Context(), i, home)
+		if len(found) != 1 || found[0].Code != manifest.CouldNotTell || found[0].Subject != "~/a" {
+			t.Errorf("home %q: %+v", home, found)
 		}
 	}
 }

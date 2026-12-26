@@ -57,12 +57,12 @@ func Failed(results []Result) bool {
 // Run runs every check and returns the results in the same order. home is what
 // ~ stands for.
 func Run(ctx context.Context, checks []manifest.Check, home string) []Result {
-	return runEach(ctx, checks, limit, func(ctx context.Context, item manifest.Item) *Finding {
+	return runEach(ctx, checks, limit, func(ctx context.Context, item manifest.Item) []Finding {
 		return look(ctx, item, home)
 	})
 }
 
-type looker func(context.Context, manifest.Item) *Finding
+type looker func(context.Context, manifest.Item) []Finding
 
 func runEach(ctx context.Context, checks []manifest.Check, limit time.Duration, look looker) []Result {
 	results := make([]Result, len(checks))
@@ -87,34 +87,34 @@ func runEach(ctx context.Context, checks []manifest.Check, limit time.Duration, 
 func runOne(ctx context.Context, c manifest.Check, limit time.Duration, look looker) []Finding {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	// Room for every finding, so that sending never waits.
-	found := make(chan Finding, len(c.Items)+1)
+	// Room for every item's findings, so that sending never waits.
+	found := make(chan []Finding, len(c.Items)+1)
 	go func() {
 		defer close(found)
 		defer func() {
 			// What it crashed on can hold anything, so none of it is shown.
 			if recover() != nil {
-				found <- unfinished(c, "The check crashed.")
+				found <- []Finding{unfinished(c, "The check crashed.")}
 			}
 		}()
 		for _, item := range c.Items {
-			finding := look(ctx, item)
-			if ctx.Err() != nil && (finding == nil || finding.Code == manifest.CouldNotTell) {
-				// It was told to stop, which is not an answer about the item.
+			findings := look(ctx, item)
+			if ctx.Err() != nil {
+				// Not being able to tell is then only being told to stop, which says
+				// nothing about the item.
+				found <- slices.DeleteFunc(findings, func(f Finding) bool { return f.Code == manifest.CouldNotTell })
 				return
 			}
-			if finding != nil {
-				found <- *finding
-			}
+			found <- findings
 		}
 	}()
 
 	var findings []Finding
 	for {
 		select {
-		case finding, more := <-found:
-			if more {
-				findings = append(findings, finding)
+		case more, open := <-found:
+			if open {
+				findings = append(findings, more...)
 				continue
 			}
 			if ctx.Err() == nil {
@@ -123,7 +123,7 @@ func runOne(ctx context.Context, c manifest.Check, limit time.Duration, look loo
 		case <-ctx.Done():
 			// Both can be ready at once, so take what was already found.
 			for len(found) > 0 {
-				findings = append(findings, <-found)
+				findings = append(findings, (<-found)...)
 			}
 		}
 		return append(findings, unfinished(c, "The check did not finish in time."))
@@ -157,60 +157,101 @@ func result(c manifest.Check, findings []Finding) Result {
 	return r
 }
 
-// look returns what is wrong with one path, or nil.
-func look(ctx context.Context, item manifest.Item, home string) *Finding {
-	find := func(code manifest.Code, says string) *Finding {
+// look returns everything wrong with one path. A path that is not the kind of
+// thing asked for ends it, and every question after that is answered on its own,
+// so that a mild finding never hides a severe one.
+func look(ctx context.Context, item manifest.Item, home string) []Finding {
+	var found []Finding
+	add := func(code manifest.Code, says string) {
 		subject := item.Path
 		if item.Label != "" {
 			subject = item.Label
 		}
-		return &Finding{Code: code, Subject: subject, Says: says, Outcome: item.Outcomes[code]}
+		found = append(found, Finding{Code: code, Subject: subject, Says: says, Outcome: item.Outcomes[code]})
 	}
-	cannotTell := func(err error) *Finding {
-		return find(manifest.CouldNotTell, "could not be checked: "+reason(err))
-	}
+	cannotTell := func(err error) { add(manifest.CouldNotTell, "could not be checked: "+reason(err)) }
 
-	path := item.Path
-	if rest, fromHome := strings.CutPrefix(path, "~/"); fromHome {
-		if !strings.HasPrefix(home, "/") {
-			return find(manifest.CouldNotTell, "could not be checked: HOME does not say where the home directory is")
-		}
-		path = home + "/" + rest
+	path, known := expand(item.Path, home)
+	target, targetKnown := expand(item.Target, home)
+	if !known || !targetKnown {
+		add(manifest.CouldNotTell, "could not be checked: HOME does not say where the home directory is")
+		return found
 	}
-	held, err := localpath.Hold(ctx, path)
+	held, err := localpath.HoldName(ctx, path)
+	if err == nil {
+		defer held.Close()
+	}
+	if errors.Is(err, localpath.ErrMissing) && item.Absent {
+		return nil
+	}
+	if err == nil && item.Absent {
+		add(manifest.Present, "is there but should not be")
+		return found
+	}
+	if err == nil && held.Kind() == localpath.KindLink {
+		if item.NotALink {
+			add(manifest.IsLink, "is a link")
+			return found
+		}
+		if item.Target != "" {
+			actual, targetErr := held.Target()
+			if targetErr != nil {
+				cannotTell(targetErr)
+				return found
+			}
+			if actual != target {
+				add(manifest.WrongTarget, "does not hold the expected target")
+				return found
+			}
+		}
+		err = held.Follow(ctx)
+	} else if err == nil && item.Type == manifest.Link {
+		add(manifest.WrongType, "is not a link")
+		return found
+	}
 	if errors.Is(err, localpath.ErrMissing) {
-		return find(manifest.Missing, "is missing")
+		add(manifest.Missing, "is missing")
+		return found
 	}
 	if err != nil {
-		return cannotTell(err)
+		cannotTell(err)
+		return found
 	}
-	defer held.Close()
 
 	switch {
 	case item.Type == manifest.File && held.Kind() != localpath.KindFile:
-		return find(manifest.WrongType, "is not a file")
+		add(manifest.WrongType, "is not a file")
+		return found
 	case item.Type == manifest.Directory && held.Kind() != localpath.KindDirectory:
-		return find(manifest.WrongType, "is not a directory")
+		add(manifest.WrongType, "is not a directory")
+		return found
 	}
 	if item.Executable {
-		executable, err := held.Executable()
-		if err != nil {
-			return cannotTell(err)
-		}
-		if !executable {
-			return find(manifest.NotExecutable, "is not executable")
+		if executable, askErr := held.Executable(); askErr != nil {
+			cannotTell(askErr)
+		} else if !executable {
+			add(manifest.NotExecutable, "is not executable")
 		}
 	}
 	if item.NotEmpty {
-		empty, err := held.Empty()
-		if err != nil {
-			return cannotTell(err)
-		}
-		if empty {
-			return find(manifest.Empty, "is empty")
+		if empty, askErr := held.Empty(); askErr != nil {
+			cannotTell(askErr)
+		} else if empty {
+			add(manifest.Empty, "is empty")
 		}
 	}
-	return nil
+	return found
+}
+
+// expand puts home in place of ~, and reports whether it could.
+func expand(path, home string) (string, bool) {
+	rest, fromHome := strings.CutPrefix(path, "~/")
+	if !fromHome {
+		return path, true
+	}
+	// A link's text is compared with the result, so a slash at the end of home
+	// must not double the one that follows.
+	return strings.TrimRight(home, "/") + "/" + rest, strings.HasPrefix(home, "/")
 }
 
 // reason passes on only the sentences localpath is known to fix.

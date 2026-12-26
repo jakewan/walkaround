@@ -200,6 +200,120 @@ func TestCheckJSON(t *testing.T) {
 	}
 }
 
+func (h home) dirs(names ...string) {
+	h.t.Helper()
+	for _, name := range names {
+		if err := os.MkdirAll(filepath.Join(h.dir, name), 0o755); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+// link makes a link holding target, where ~/ stands for this home.
+func (h home) link(target, name string) {
+	h.t.Helper()
+	path := filepath.Join(h.dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	if rest, fromHome := strings.CutPrefix(target, "~/"); fromHome {
+		target = filepath.Join(h.dir, rest)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// oneItem is a manifest with a single item, where every finding is a failure.
+func oneItem(fields string) string {
+	return "checks:\n  - name: one\n    kind: path\n    severity: fail\n    remedy: Fix it.\n    items:\n      - " + fields + "\n"
+}
+
+// expectItem wants the item to be found with each of want, in order, or to pass
+// where there are none.
+func expectItem(t *testing.T, h home, fields string, want ...string) {
+	t.Helper()
+	h.t = t
+	h.manifest(oneItem(fields))
+	code, stdout, stderr := h.check()
+	wantCode, shown := 0, "The check passed.\n"
+	if len(want) > 0 {
+		wantCode = 1
+		shown = "FAIL  one\n"
+		for _, line := range want {
+			shown += "      " + line + "\n"
+		}
+		shown += "      → Fix it.\n\n1 of 1 check needs attention.\n"
+	}
+	if code != wantCode || stdout != shown {
+		t.Errorf("%s: status %d, %s\ngot:\n%s\nwant:\n%s", fields, code, stderr, stdout, shown)
+	}
+}
+
+func TestCheckAsksAboutTheNameItself(t *testing.T) {
+	h := newHome(t)
+	h.file("file", "", 0o644)
+	h.dirs("folder")
+	h.link("~/file", "to-file")
+	h.link("~/folder", "to-folder")
+	h.link("file", "relative")
+	h.link("~/gone", "broken")
+	h.link("~/to-file", "to-link")
+	h.link("/proc/version", "elsewhere")
+
+	const elsewhere = "could not be checked: it is not on a filesystem known to be local"
+	tests := []struct {
+		fields string
+		want   string
+	}{
+		{fields: "{path: ~/gone, absent: true}"},
+		{fields: "{path: ~/gone/deeper, absent: true}"},
+		{fields: "{path: ~/file, absent: true}", want: "~/file is there but should not be"},
+		{fields: "{path: ~/broken, absent: true}", want: "~/broken is there but should not be"},
+		{fields: "{path: ~/elsewhere, absent: true}", want: "~/elsewhere is there but should not be"},
+
+		{fields: "{path: ~/folder, type: directory, not-a-link: true}"},
+		{fields: "{path: ~/file, not-a-link: true}"},
+		{fields: "{path: ~/to-folder, type: directory}"},
+		{fields: "{path: ~/to-folder, type: directory, not-a-link: true}", want: "~/to-folder is a link"},
+		{fields: "{path: ~/broken, not-a-link: true}", want: "~/broken is a link"},
+		{fields: "{path: ~/elsewhere, not-a-link: true}", want: "~/elsewhere is a link"},
+		{fields: "{path: ~/file, type: directory, not-a-link: true}", want: "~/file is not a directory"},
+		{fields: "{path: ~/gone, not-a-link: true}", want: "~/gone is missing"},
+
+		{fields: "{path: ~/to-file, type: link}"},
+		{fields: "{path: ~/file, type: link}", want: "~/file is not a link"},
+		{fields: "{path: ~/broken, type: link}", want: "~/broken is missing"},
+		{fields: "{path: ~/gone, type: link}", want: "~/gone is missing"},
+		{fields: "{path: ~/elsewhere, type: link}", want: "~/elsewhere " + elsewhere},
+
+		{fields: "{path: ~/to-file, target: ~/file}"},
+		{fields: "{path: ~/to-link, target: ~/to-file}"},
+		{fields: "{path: ~/to-link, target: ~/file}", want: "~/to-link does not hold the expected target"},
+		{fields: "{path: ~/relative, target: ~/file}", want: "~/relative does not hold the expected target"},
+		{fields: "{path: ~/file, target: ~/file}", want: "~/file is not a link"},
+		{fields: "{path: ~/broken, target: ~/gone}", want: "~/broken is missing"},
+		{fields: "{path: ~/broken, target: ~/file}", want: "~/broken does not hold the expected target"},
+		{fields: "{path: ~/elsewhere, target: ~/file}", want: "~/elsewhere does not hold the expected target"},
+		{fields: "{path: ~/elsewhere, target: /proc/version}", want: "~/elsewhere " + elsewhere},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fields, func(t *testing.T) {
+			if tt.want == "" {
+				expectItem(t, h, tt.fields)
+				return
+			}
+			expectItem(t, h, tt.fields, tt.want)
+		})
+	}
+
+	// The home directory is compared as text here, not only walked.
+	h.dir += "/"
+	t.Run("a home written with a slash at the end", func(t *testing.T) {
+		expectItem(t, h, "{path: ~/to-file, target: ~/file}")
+	})
+}
+
 // Nothing the tool reads or is started with may reach its output, apart from
 // what the manifest means to be shown.
 func TestCheckKeepsSecrets(t *testing.T) {
@@ -210,12 +324,15 @@ func TestCheckKeepsSecrets(t *testing.T) {
 	if err := os.Symlink("/"+secret, filepath.Join(h.dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	item := func(fields string) string {
-		return "checks:\n  - name: one\n    kind: path\n    severity: fail\n    remedy: Fix it.\n    items:\n      - " + fields + "\n"
-	}
+	item := oneItem
 	manifests := map[string]string{
 		"a labeled path":           item("{path: ~/" + secret + ", label: a key}"),
 		"a link's target":          item("{path: ~/link}"),
+		"a wrong target":           item("{path: ~/link, target: /elsewhere}"),
+		"an expected target":       item("{path: ~/link, target: /" + secret + "/x}"),
+		"a target that is right":   item("{path: ~/link, target: /" + secret + "}"),
+		"a target with no meaning": item("{path: ~/link, target: " + secret + "}"),
+		"a link that is a problem": item("{path: ~/link, absent: true}"),
 		"a name in a folder":       item("{path: ~/folder, not-empty: true}") + "      - {path: ~/gone}\n",
 		"a value with no meaning":  item("{path: ~/x, type: " + secret + "}"),
 		"a field with no meaning":  item("{path: ~/x, " + secret + ": 1}"),

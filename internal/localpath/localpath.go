@@ -36,12 +36,12 @@ const (
 // Kind is what a held path is.
 type Kind int
 
-// The kinds told apart. A link is never one of them, because links are
-// followed.
+// The kinds told apart. Only HoldName finds a link, because Hold follows them.
 const (
 	KindOther Kind = iota
 	KindFile
 	KindDirectory
+	KindLink
 )
 
 // Hold finds what is at path, following links, and holds it. The path must be
@@ -50,4 +50,10 @@ const (
 // The error is ErrMissing, a CannotTellError, or the context's own.
 func Hold(ctx context.Context, path string) (*Held, error) {
 	return hold(ctx, path)
+}
+
+// HoldName is Hold for the name itself: where the last part of path is a link,
+// it holds that link, which Follow can then follow without looking it up again.
+func HoldName(ctx context.Context, path string) (*Held, error) {
+	return holdName(ctx, path)
 }

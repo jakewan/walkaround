@@ -21,9 +21,10 @@ const (
 // Held is something found at a path, held so that every later question is about
 // that very thing.
 type Held struct {
-	fd   int
-	proc *proc
-	stat unix.Statx_t
+	// place is what was found, and walk is how it was reached, so that a link can
+	// be followed from where it was read.
+	place
+	walk *walk
 }
 
 // proc is the kernel's own view of this process.
@@ -47,6 +48,10 @@ type walk struct {
 	// held runs from the root to the part reached, so ".." goes back to a
 	// folder already checked rather than looking one up.
 	held []place
+	// links counts those followed, which maxLinks bounds.
+	links int
+	// stopAtLink leaves a link in the last part of the path unfollowed.
+	stopAtLink bool
 }
 
 // hooks let a test change the machine at a moment a real change could fall.
@@ -57,61 +62,77 @@ type hooks struct {
 }
 
 func hold(ctx context.Context, path string) (*Held, error) {
-	return holdWith(ctx, path, hooks{})
+	return holdWith(ctx, path, false, hooks{})
 }
 
-func holdWith(ctx context.Context, path string, h hooks) (*Held, error) {
+func holdName(ctx context.Context, path string) (*Held, error) {
+	return holdWith(ctx, path, true, hooks{})
+}
+
+func holdWith(ctx context.Context, path string, stopAtLink bool, h hooks) (*Held, error) {
 	if !strings.HasPrefix(path, "/") {
 		return nil, ErrUnexpected
 	}
+	w, err := start(h)
+	if err != nil {
+		return nil, err
+	}
+	w.stopAtLink = stopAtLink
+	if err = w.to(ctx, path); err != nil {
+		w.close()
+		return nil, err
+	}
+	return &Held{place: w.at(), walk: w}, nil
+}
+
+// start begins a walk at the root.
+func start(h hooks) (*walk, error) {
 	root, err := openat(unix.AT_FDCWD, "/", unix.O_PATH, 0)
 	if err != nil {
 		return nil, err
 	}
-	w := walk{hooks: h, held: []place{{fd: root, name: "/"}}}
-	defer func() { w.release(0) }()
-
 	p, err := openProc(root)
 	if err != nil {
+		closeFD(root)
 		return nil, err
 	}
-	found := false
-	defer func() {
-		if !found {
-			p.close()
-		}
-	}()
-	w.proc = p
-	if w.mounts, err = p.mounts(); err != nil {
+	w := &walk{proc: p, hooks: h, held: []place{{fd: root, name: "/"}}}
+	if err = w.confirmRoot(); err != nil {
+		w.close()
 		return nil, err
 	}
-	if h.afterList != nil {
-		h.afterList()
-	}
-
-	// Everything not on a mount of its own is taken to be on this one.
-	if err = p.confirm(w.mounts, "/", root); err != nil {
-		return nil, err
-	}
-	if w.held[0].stat, err = w.ask(root, "/"); err != nil {
-		return nil, err
-	}
-	if err = w.to(ctx, path); err != nil {
-		return nil, err
-	}
-
-	// Take the last part out of the walk, so releasing the walk leaves it held.
-	last := len(w.held) - 1
-	end := w.held[last]
-	w.held = w.held[:last]
-	found = true
-	return &Held{fd: end.fd, proc: p, stat: end.stat}, nil
+	return w, nil
 }
 
-// to walks path one part at a time.
+func (w *walk) confirmRoot() error {
+	var err error
+	if w.mounts, err = w.proc.mounts(); err != nil {
+		return err
+	}
+	if w.hooks.afterList != nil {
+		w.hooks.afterList()
+	}
+	// Everything not on a mount of its own is taken to be on this one.
+	root := w.held[0].fd
+	if err = w.proc.confirm(w.mounts, "/", root); err != nil {
+		return err
+	}
+	w.held[0].stat, err = w.ask(root, "/")
+	return err
+}
+
+func (w *walk) close() {
+	w.release(0)
+	w.proc.close()
+}
+
+// to walks path one part at a time, from the root where it starts with a slash
+// and otherwise from the place reached.
 func (w *walk) to(ctx context.Context, path string) error {
+	if strings.HasPrefix(path, "/") {
+		w.release(1)
+	}
 	parts := strings.Split(path, "/")
-	links := 0
 	for len(parts) > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -143,7 +164,7 @@ func (w *walk) to(ctx context.Context, path string) error {
 		if err != nil {
 			return err
 		}
-		if next.stat.Mode&unix.S_IFMT != unix.S_IFLNK {
+		if kindOf(next.stat) != KindLink || w.stopAtLink && len(parts) == 0 {
 			w.held = append(w.held, next)
 			continue
 		}
@@ -152,7 +173,7 @@ func (w *walk) to(ctx context.Context, path string) error {
 		if err != nil {
 			return err
 		}
-		if links++; links > maxLinks {
+		if w.links++; w.links > maxLinks {
 			return ErrLinks
 		}
 		if strings.HasPrefix(target, "/") {
@@ -235,9 +256,36 @@ func (w *walk) confirmCrossing(full string, fd int) error {
 }
 
 // Close lets go of it.
-func (h *Held) Close() {
-	closeFD(h.fd)
-	h.proc.close()
+func (h *Held) Close() { h.walk.close() }
+
+// Target is the text a link holds.
+func (h *Held) Target() (string, error) {
+	if h.Kind() != KindLink {
+		return "", ErrUnexpected
+	}
+	target, err := readLink(h.fd)
+	if err != nil {
+		return "", unanswered(err)
+	}
+	return target, nil
+}
+
+// Follow holds what a link leads to in place of the link. After an error there
+// is nothing left to do but close it.
+func (h *Held) Follow(ctx context.Context) error {
+	target, err := h.Target()
+	if err != nil {
+		return err
+	}
+	w := h.walk
+	w.links++
+	w.stopAtLink = false
+	w.release(len(w.held) - 1)
+	if err = w.to(ctx, target); err != nil {
+		return err
+	}
+	h.place = w.at()
+	return nil
 }
 
 // Kind says what it is.
@@ -297,7 +345,7 @@ func (h *Held) Read(limit int64) ([]byte, error) {
 	}
 	// The kernel's entry for a descriptor leads to the very file it holds, where
 	// the file's name could by now lead to another.
-	fd, err := openat(h.proc.fds, strconv.Itoa(h.fd), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	fd, err := openat(h.walk.proc.fds, strconv.Itoa(h.fd), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
 	if err != nil {
 		return nil, unanswered(err)
 	}
@@ -497,6 +545,8 @@ func kindOf(stat unix.Statx_t) Kind {
 		return KindFile
 	case unix.S_IFDIR:
 		return KindDirectory
+	case unix.S_IFLNK:
+		return KindLink
 	}
 	return KindOther
 }

@@ -40,7 +40,7 @@ func expectHold(t *testing.T, path string, kind Kind, want error) {
 
 func expectHoldWith(t *testing.T, path string, h hooks, kind Kind, want error) {
 	t.Helper()
-	held, err := holdWith(t.Context(), path, h)
+	held, err := holdWith(t.Context(), path, false, h)
 	if err == nil {
 		defer held.Close()
 	}
@@ -94,6 +94,58 @@ func TestHoldFindsWhatIsThere(t *testing.T) {
 
 	t.Run("the root", func(t *testing.T) { expectHold(t, "/", KindDirectory, nil) })
 	t.Run("a path that is not absolute", func(t *testing.T) { expectHold(t, "file", 0, ErrUnexpected) })
+}
+
+func TestHoldNameStopsAtTheLastLink(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(mkdir(t, filepath.Join(dir, "sub")), "file"), "", 0o644)
+	link(t, "sub", filepath.Join(dir, "folder"))
+	link(t, "file", filepath.Join(dir, "sub/first"))
+	link(t, "folder/first", filepath.Join(dir, "second"))
+	link(t, "gone", filepath.Join(dir, "dangling"))
+	link(t, "loop", filepath.Join(dir, "loop"))
+
+	tests := []struct {
+		path   string
+		target string
+		want   error
+	}{
+		{path: "folder/first", target: "file"},
+		{path: "second", target: "folder/first"},
+		{path: "dangling", target: "gone", want: ErrMissing},
+		{path: "loop", target: "loop", want: ErrLinks},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			held, err := HoldName(t.Context(), filepath.Join(dir, tt.path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Close()
+			if held.Kind() != KindLink {
+				t.Fatalf("kind %v, want a link", held.Kind())
+			}
+			if target, targetErr := held.Target(); targetErr != nil || target != tt.target {
+				t.Errorf("target %q, %v, want %q", target, targetErr, tt.target)
+			}
+			if err = held.Follow(t.Context()); !errors.Is(err, tt.want) {
+				t.Fatalf("following it: %v, want %v", err, tt.want)
+			}
+			if tt.want == nil && held.Kind() != KindFile {
+				t.Errorf("it led to kind %v, want a file", held.Kind())
+			}
+		})
+	}
+	t.Run("a file", func(t *testing.T) {
+		held, err := HoldName(t.Context(), filepath.Join(dir, "folder/file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		if held.Kind() != KindFile {
+			t.Errorf("kind %v, want a file", held.Kind())
+		}
+	})
 }
 
 func TestHoldSaysWhenItMayNotLook(t *testing.T) {
@@ -216,6 +268,16 @@ func TestHoldLeavesNothingOpen(t *testing.T) {
 	for range 20 {
 		expectHold(t, filepath.Join(dir, "link"), KindDirectory, nil)
 		expectHold(t, filepath.Join(dir, "dangling"), 0, ErrMissing)
+		for _, name := range []string{"link", "dangling"} {
+			held, err := HoldName(t.Context(), filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = held.Follow(t.Context()); err != nil && !errors.Is(err, ErrMissing) {
+				t.Fatal(err)
+			}
+			held.Close()
+		}
 	}
 	if after := count(); after != before {
 		t.Errorf("%d open before, %d after", before, after)

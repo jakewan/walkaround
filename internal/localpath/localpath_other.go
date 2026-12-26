@@ -10,6 +10,8 @@ type Held struct{}
 
 func hold(context.Context, string) (*Held, error) { return nil, ErrUnsupported }
 
+func holdName(context.Context, string) (*Held, error) { return nil, ErrUnsupported }
+
 // WorkingDirectory is the directory the program was started in.
 func WorkingDirectory() (string, error) { return "", ErrUnsupported }
 
@@ -18,6 +20,12 @@ func (h *Held) Close() {}
 
 // Kind says what it is.
 func (h *Held) Kind() Kind { return KindOther }
+
+// Target is the text a link holds.
+func (h *Held) Target() (string, error) { return "", ErrUnsupported }
+
+// Follow holds what a link leads to in place of the link.
+func (h *Held) Follow(context.Context) error { return ErrUnsupported }
 
 // Executable reports whether this user may run it.
 func (h *Held) Executable() (bool, error) { return false, ErrUnsupported }

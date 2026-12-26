@@ -144,24 +144,39 @@ func parseCheck(node *yaml.Node) (Check, error) {
 }
 
 func parseItem(node *yaml.Node, check fields) (Item, error) {
-	f, err := fieldsOf(node, "an item", "path", "label", "type", "executable", "not-empty", "severity", "remedy")
+	f, err := fieldsOf(node, "an item", "path", "label", "absent", "type", "not-a-link", "target", "executable", "not-empty", "severity", "remedy")
 	if err != nil {
 		return Item{}, err
 	}
 	var i Item
-	if i.Path, err = f.text("path"); err != nil {
+	if i.Path, err = f.path("path"); err != nil {
 		return Item{}, err
-	}
-	if !isPath(i.Path) {
-		return Item{}, refuse(f.values["path"], `a path must start with / or ~/ and have no empty, "." or ".." part`)
 	}
 	if f.has("label") {
 		if i.Label, err = f.text("label"); err != nil {
 			return Item{}, err
 		}
 	}
+	if i.Absent, err = f.flag("absent"); err != nil {
+		return Item{}, err
+	}
+	if i.Absent {
+		for _, field := range []string{"type", "not-a-link", "target", "executable", "not-empty"} {
+			if f.has(field) {
+				return Item{}, refuse(f.values[field], "absent cannot be combined with %s", field)
+			}
+		}
+	}
 	if f.has("type") {
-		if i.Type, err = choice(f, "type", File, Directory); err != nil {
+		if i.Type, err = choice(f, "type", File, Directory, Link); err != nil {
+			return Item{}, err
+		}
+	}
+	if i.NotALink, err = f.flag("not-a-link"); err != nil {
+		return Item{}, err
+	}
+	if f.has("target") {
+		if i.Target, err = f.path("target"); err != nil {
 			return Item{}, err
 		}
 	}
@@ -175,7 +190,7 @@ func parseItem(node *yaml.Node, check fields) (Item, error) {
 		field string
 		asked bool
 		by    Type
-	}{{"executable", i.Executable, File}, {"not-empty", i.NotEmpty, Directory}} {
+	}{{"target", i.Target != "", Link}, {"executable", i.Executable, File}, {"not-empty", i.NotEmpty, Directory}} {
 		if !implied.asked {
 			continue
 		}
@@ -183,6 +198,9 @@ func parseItem(node *yaml.Node, check fields) (Item, error) {
 			return Item{}, refuse(f.values[implied.field], "%s is only for a %s", implied.field, implied.by)
 		}
 		i.Type = implied.by
+	}
+	if i.Type == Link && i.NotALink {
+		return Item{}, refuse(f.values["not-a-link"], "not-a-link is not for a link")
 	}
 
 	possible := map[Code]bool{}
@@ -312,6 +330,17 @@ func (f fields) text(field string) (string, error) {
 		return "", refuse(value, "%s must be one line of printable text", field)
 	}
 	return text, nil
+}
+
+func (f fields) path(field string) (string, error) {
+	path, err := f.text(field)
+	if err != nil {
+		return "", err
+	}
+	if !isPath(path) {
+		return "", refuse(f.values[field], `%s must start with / or ~/ and have no empty, "." or ".." part`, field)
+	}
+	return path, nil
 }
 
 // name reads something that can be typed as an argument.
