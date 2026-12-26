@@ -16,7 +16,19 @@ type Manifest struct {
 type Check struct {
 	Name  string
 	Group string
+	// When is nil for a check that always runs.
+	When  *Condition
 	Items []Item
+}
+
+// Condition is what must be so for a check to be run: that a path exists or,
+// with a target, that it is a link holding that one.
+type Condition struct {
+	Path string
+	// Label is shown in place of the path, where there is one.
+	Label string
+	// Target is the path the link must hold. It is never shown.
+	Target string
 }
 
 // Item is one path to look at.

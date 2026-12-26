@@ -194,7 +194,7 @@ func TestCheckJSON(t *testing.T) {
 		`{"findings":[{"code":"missing","remedy":"Restore the shell settings.","says":"is missing","severity":"fail","subject":"the shell settings"}],` +
 		`"group":"terminal","name":"shell","severity":"fail","state":"problem"},` +
 		`{"findings":[],"name":"tools","state":"ok"}],` +
-		`"summary":{"checks":2,"could-not-tell":0,"ok":1,"problem":1},"version":1}`
+		`"summary":{"checks":2,"could-not-tell":0,"not-run":0,"ok":1,"problem":1},"version":2}`
 	if string(compact) != want {
 		t.Errorf("got\n%s\nwant\n%s", compact, want)
 	}
@@ -470,6 +470,97 @@ func TestCheckNeverPassesATreeItCouldNotRead(t *testing.T) {
 	expectItem(t, h, fields, "~/repo/tree could not be checked in full: too many links lead to it")
 }
 
+// conditional is a manifest whose one check would fail if it ran.
+func conditional(when string) string {
+	return strings.Replace(oneItem("{path: ~/helper, executable: true}"), "    kind: path\n", "    kind: path\n    when: "+when+"\n", 1)
+}
+
+func TestCheckRunsOnlyWhereItsConditionIsMet(t *testing.T) {
+	h := newHome(t)
+	h.file("helper", "", 0o644)
+	h.dirs("there")
+	h.link("~/there", "link")
+	h.link("there", "relative")
+	h.link("~/gone", "broken")
+	h.link("/proc/version", "elsewhere")
+
+	const (
+		ran    = "FAIL  one\n      ~/helper is not executable\n      → Fix it.\n\n1 of 1 check needs attention.\n"
+		notRun = "The check was not run, because its condition is not met.\n"
+		denied = "FAIL  one\n      %s decides whether this check runs, and could not be checked: it is not on a filesystem known to be local\n      → Fix it.\n\n1 of 1 check needs attention.\n"
+	)
+	tests := []struct {
+		when string
+		want string
+	}{
+		{when: "{path: ~/there}", want: ran},
+		{when: "{path: ~/link}", want: ran},
+		{when: "{path: ~/gone}", want: notRun},
+		{when: "{path: ~/broken}", want: notRun},
+		{when: "{path: ~/elsewhere}", want: strings.Replace(denied, "%s", "~/elsewhere", 1)},
+		{when: "{path: ~/elsewhere, label: the marker}", want: strings.Replace(denied, "%s", "the marker", 1)},
+		{when: "{path: ~/link, target: ~/there}", want: ran},
+		{when: "{path: ~/broken, target: ~/gone}", want: ran},
+		{when: "{path: ~/elsewhere, target: /proc/version}", want: ran},
+		{when: "{path: ~/link, target: ~/gone}", want: notRun},
+		{when: "{path: ~/relative, target: ~/there}", want: notRun},
+		{when: "{path: ~/there, target: ~/there}", want: notRun},
+		{when: "{path: ~/gone, target: ~/there}", want: notRun},
+	}
+	for _, tt := range tests {
+		t.Run(tt.when, func(t *testing.T) {
+			h := h
+			h.t = t
+			h.manifest(conditional(tt.when))
+			wantCode := 1
+			if tt.want == notRun {
+				wantCode = 0
+			}
+			if code, stdout, stderr := h.check("one"); code != wantCode || stdout != tt.want {
+				t.Errorf("status %d, %s\ngot:\n%s\nwant:\n%s", code, stderr, stdout, tt.want)
+			}
+		})
+	}
+
+	h.dir += "/"
+	h.manifest(conditional("{path: ~/link, target: ~/there}"))
+	if _, stdout, _ := h.check(); stdout != ran {
+		t.Errorf("a home written with a slash at the end:\n%s", stdout)
+	}
+}
+
+// A check that was not run says nothing about the machine, so nothing may count
+// it as one that passed.
+func TestCheckCountsWhatWasNotRunApart(t *testing.T) {
+	h := newHome(t)
+	h.file("bin/tool", "", 0o755)
+	h.manifest(strings.Replace(twoChecks, "    group: terminal\n", "    group: terminal\n    when: { path: ~/gone }\n", 1))
+	if code, stdout, _ := h.check(); code != 0 || stdout != "1 of 2 checks passed. 1 was not run.\n" {
+		t.Errorf("status %d, stdout:\n%s", code, stdout)
+	}
+	if code, stdout, _ := h.check("--all"); code != 0 || stdout != "OK    tools\n-     shell (not run)\n\n1 of 2 checks passed. 1 was not run.\n" {
+		t.Errorf("with --all: status %d, stdout:\n%s", code, stdout)
+	}
+	code, stdout, _ := h.check("--json")
+	var got struct {
+		Version int
+		Summary map[string]int
+		Checks  []map[string]any
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || got.Version != 2 || got.Summary["checks"] != 2 || got.Summary["ok"] != 1 || got.Summary["not-run"] != 1 || len(got.Checks) != 2 {
+		t.Fatalf("status %d, stdout:\n%s", code, stdout)
+	}
+	for _, c := range got.Checks {
+		_, severe := c["severity"]
+		if c["name"] == "shell" && (c["state"] != "not-run" || severe) {
+			t.Errorf("the check that was not run is %v", c)
+		}
+	}
+}
+
 // Nothing the tool reads or is started with may reach its output, apart from
 // what the manifest means to be shown.
 func TestCheckKeepsSecrets(t *testing.T) {
@@ -482,6 +573,11 @@ func TestCheckKeepsSecrets(t *testing.T) {
 	}
 	h.link("/"+secret, "tree/"+secret)
 	item := oneItem
+	h.file("helper", "", 0o644)
+	h.link("/proc/"+secret, secret)
+	elsewhere := func(when string) string {
+		return conditional(strings.Replace(when, "~/away", "~/"+secret, 1))
+	}
 	manifests := map[string]string{
 		"a labeled path":           item("{path: ~/" + secret + ", label: a key}"),
 		"a link's target":          item("{path: ~/link}"),
@@ -493,6 +589,9 @@ func TestCheckKeepsSecrets(t *testing.T) {
 		"a folder to stay in":      item("{path: ~/folder, links-stay-in: "+h.dir+"}") + "      - {path: ~/gone}\n",
 		"a tree that is left":      item("{path: " + h.dir + "/tree, label: a tree, links-stay-in: " + h.dir + "/tree}"),
 		"a folder it is not in":    item("{path: ~/folder, links-stay-in: ~/" + secret + "}"),
+		"a condition's path":       elsewhere("{path: ~/away, label: the marker}"),
+		"a condition's target":     conditional("{path: ~/link, target: /" + secret + "}"),
+		"a condition's bad target": conditional("{path: ~/link, target: " + secret + "}"),
 		"a mode with no meaning":   item("{path: ~/link, mode: " + secret + "}"),
 		"a name in a folder":       item("{path: ~/folder, not-empty: true}") + "      - {path: ~/gone}\n",
 		"a value with no meaning":  item("{path: ~/x, type: " + secret + "}"),

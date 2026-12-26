@@ -2,6 +2,7 @@ package check
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestRunAnswersForEveryCheck(t *testing.T) {
 	}
 
 	start := time.Now()
-	results := runEach(t.Context(), checks, 50*time.Millisecond, look)
+	results := runEach(t.Context(), checks, 50*time.Millisecond, asker{look: look})
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("took %v", took)
 	}
@@ -85,7 +86,7 @@ func TestRunKeepsWhatItFoundBeforeStopping(t *testing.T) {
 				}
 				return []Finding{{Code: manifest.Missing, Subject: i.Path, Outcome: i.Outcomes[manifest.Missing]}}
 			}
-			results := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{first, second}}}, 50*time.Millisecond, look)
+			results := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{first, second}}}, 50*time.Millisecond, asker{look: look})
 			r := results[0]
 			if !Failed(results) || r.State != Problem || len(r.Findings) != 2 ||
 				r.Findings[0].Subject != "/gone" || r.Findings[1].Code != manifest.CouldNotTell || r.Findings[1].Subject != "" {
@@ -115,7 +116,7 @@ func TestRunKeepsWhatAnItemFoundSoFar(t *testing.T) {
 				<-release
 				return nil
 			}
-			results := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{first, second}}}, 50*time.Millisecond, look)
+			results := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{first, second}}}, 50*time.Millisecond, asker{look: look})
 			f := results[0].Findings
 			if !Failed(results) || len(f) != 3 || f[0].Code != manifest.Missing || f[1].Says != "2" || f[2].Code != manifest.CouldNotTell {
 				t.Errorf("got %+v, want the missing path, the latest count, then that the check stopped", results[0])
@@ -124,12 +125,48 @@ func TestRunKeepsWhatAnItemFoundSoFar(t *testing.T) {
 	}
 }
 
+// A condition that has no answer must not switch its check off, nor let it pass.
+func TestRunAnswersForAConditionItCannotSettle(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	ask := asker{
+		look: func(context.Context, manifest.Item, func([]Finding)) []Finding { return nil },
+		holds: func(_ context.Context, when manifest.Condition) (bool, error) {
+			switch when.Path {
+			case "/hang":
+				<-release
+			case "/crash":
+				panic("hunter2")
+			case "/odd":
+				return false, errors.New("hunter2")
+			}
+			return when.Path == "/met", nil
+		},
+	}
+	for path, want := range map[string]State{"/hang": CouldNotTell, "/crash": CouldNotTell, "/odd": CouldNotTell, "/met": OK, "/unmet": NotRun} {
+		c := manifest.Check{Name: "one", When: &manifest.Condition{Path: path}, Items: []manifest.Item{item("/a", manifest.Info), item("/b", manifest.Fail)}}
+		r := runEach(t.Context(), []manifest.Check{c}, 50*time.Millisecond, ask)[0]
+		wantSeverity := manifest.Severity("")
+		if want == CouldNotTell {
+			wantSeverity = manifest.Fail
+		}
+		if r.State != want || r.Severity != wantSeverity {
+			t.Errorf("%s: %+v, want %s", path, r, want)
+		}
+		for _, f := range r.Findings {
+			if strings.Contains(f.Says, "hunter2") {
+				t.Errorf("%s: it was shown what went wrong inside: %q", path, f.Says)
+			}
+		}
+	}
+}
+
 func TestRunHandlesMoreChecksThanItRunsAtOnce(t *testing.T) {
 	checks := make([]manifest.Check, 3*atOnce)
 	for i := range checks {
 		checks[i] = manifest.Check{Name: strings.Repeat("x", i+1), Items: []manifest.Item{item("/fine", manifest.Fail)}}
 	}
-	for i, r := range runEach(t.Context(), checks, limit, func(context.Context, manifest.Item, func([]Finding)) []Finding { return nil }) {
+	for i, r := range runEach(t.Context(), checks, limit, asker{look: func(context.Context, manifest.Item, func([]Finding)) []Finding { return nil }}) {
 		if r.Name != checks[i].Name || r.State != OK {
 			t.Errorf("result %d is %+v", i, r)
 		}
@@ -137,10 +174,10 @@ func TestRunHandlesMoreChecksThanItRunsAtOnce(t *testing.T) {
 }
 
 func TestResultPutsAProblemAboveNotKnowing(t *testing.T) {
-	r := result(manifest.Check{Name: "both"}, []Finding{
+	r := result(manifest.Check{Name: "both"}, progress{findings: []Finding{
 		{Code: manifest.CouldNotTell, Outcome: manifest.Outcome{Severity: manifest.Fail}},
 		{Code: manifest.Missing, Outcome: manifest.Outcome{Severity: manifest.Info}},
-	})
+	}})
 	if r.State != Problem || r.Severity != manifest.Fail {
 		t.Errorf("got %+v", r)
 	}

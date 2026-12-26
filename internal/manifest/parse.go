@@ -101,7 +101,7 @@ func parseManifest(node *yaml.Node) (Manifest, error) {
 }
 
 func parseCheck(node *yaml.Node) (Check, error) {
-	f, err := fieldsOf(node, "a check", "name", "kind", "group", "items", "severity", "remedy")
+	f, err := fieldsOf(node, "a check", "name", "kind", "group", "when", "items", "severity", "remedy")
 	if err != nil {
 		return Check{}, err
 	}
@@ -116,6 +116,11 @@ func parseCheck(node *yaml.Node) (Check, error) {
 	}
 	if _, err = choice(f, "kind", "path"); err != nil {
 		return Check{}, err
+	}
+	if f.has("when") {
+		if c.When, err = parseCondition(f.values["when"]); err != nil {
+			return Check{}, err
+		}
 	}
 	list, err := f.list("items")
 	if err != nil {
@@ -143,19 +148,31 @@ func parseCheck(node *yaml.Node) (Check, error) {
 	return c, f.refuseImpossible(possible)
 }
 
+func parseCondition(node *yaml.Node) (*Condition, error) {
+	f, err := fieldsOf(node, "a condition", "path", "label", "target")
+	if err != nil {
+		return nil, err
+	}
+	var c Condition
+	if c.Path, c.Label, err = f.labeledPath(); err != nil {
+		return nil, err
+	}
+	if f.has("target") {
+		if c.Target, err = f.path("target"); err != nil {
+			return nil, err
+		}
+	}
+	return &c, nil
+}
+
 func parseItem(node *yaml.Node, check fields) (Item, error) {
 	f, err := fieldsOf(node, "an item", "path", "label", "absent", "type", "not-a-link", "target", "executable", "mode", "not-empty", "links-stay-in", "severity", "remedy")
 	if err != nil {
 		return Item{}, err
 	}
 	var i Item
-	if i.Path, err = f.path("path"); err != nil {
+	if i.Path, i.Label, err = f.labeledPath(); err != nil {
 		return Item{}, err
-	}
-	if f.has("label") {
-		if i.Label, err = f.text("label"); err != nil {
-			return Item{}, err
-		}
 	}
 	if i.Absent, err = f.flag("absent"); err != nil {
 		return Item{}, err
@@ -350,6 +367,16 @@ func (f fields) text(field string) (string, error) {
 		return "", refuse(value, "%s must be one line of printable text", field)
 	}
 	return text, nil
+}
+
+func (f fields) labeledPath() (path, label string, err error) {
+	if path, err = f.path("path"); err != nil {
+		return "", "", err
+	}
+	if f.has("label") {
+		label, err = f.text("label")
+	}
+	return path, label, err
 }
 
 func (f fields) path(field string) (string, error) {

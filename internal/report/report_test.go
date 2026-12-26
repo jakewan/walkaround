@@ -55,17 +55,23 @@ INFO  minor
 
 func TestSummary(t *testing.T) {
 	tests := []struct {
-		total, passed int
-		want          string
+		total, passed, notRun int
+		want                  string
 	}{
-		{1, 1, "The check passed."},
-		{2, 2, "All 2 checks passed."},
-		{1, 0, "1 of 1 check needs attention."},
-		{5, 4, "1 of 5 checks needs attention. 4 passed."},
-		{5, 0, "5 of 5 checks need attention."},
+		{1, 1, 0, "The check passed."},
+		{2, 2, 0, "All 2 checks passed."},
+		{1, 0, 0, "1 of 1 check needs attention."},
+		{5, 4, 0, "1 of 5 checks needs attention. 4 passed."},
+		{5, 0, 0, "5 of 5 checks need attention."},
+		{5, 4, 1, "4 of 5 checks passed. 1 was not run."},
+		{5, 3, 2, "3 of 5 checks passed. 2 were not run."},
+		{5, 3, 1, "1 of 5 checks needs attention. 3 passed. 1 was not run."},
+		{3, 0, 1, "2 of 3 checks need attention. 1 was not run."},
+		{1, 0, 1, "The check was not run, because its condition is not met."},
+		{3, 0, 3, "None of the 3 checks were run, because their conditions are not met."},
 	}
 	for _, tt := range tests {
-		if got := summary(tt.total, tt.passed); got != tt.want {
+		if got := summary(tt.total, tt.passed, tt.notRun); got != tt.want {
 			t.Errorf("got %q, want %q", got, tt.want)
 		}
 	}
