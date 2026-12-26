@@ -59,6 +59,7 @@ A check's name is made of letters, digits, `-`, `_` and `.`. Every item has a `p
 
 - **`target` compares the link's own text,** with `~/` filled in. A relative link never matches, even one that leads to the right place, and neither does one whose text ends in `/`, unless it is only `/`. Where a link leads to another link, give the path it holds, not where the second one ends up.
 - **`links-stay-in` is the item's own path or a folder above it,** written the same way: both with `~/`, or both in full. A link may go out of the folder and back in only by the way the folder's own path goes. Links that leave are counted and not named, and a link that leads nowhere is fine unless it points outside.
+- **`links-stay-in` can pass wrongly on a locked encrypted folder.** Until a folder encrypted with Linux's own file encryption (fscrypt) is unlocked, the system gives its links as scrambled text. They look like links that lead nowhere, so one that leaves can go uncounted. Unlock the folder before relying on this check.
 - **`absent` also passes where the folder that would hold the path is missing.** Check that folder too, if it matters.
 - **`absent` goes with no other question,** and `type: link` and `target` only with each other.
 

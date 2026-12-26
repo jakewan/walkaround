@@ -74,6 +74,7 @@ This has costs:
 
 - A local disk that mounts itself on demand always reads as "could not tell".
 - A machine whose home directory is on a network or FUSE filesystem is not supported.
+- **A locked encrypted folder can pass as one whose links all stay in.** Without the key, Linux [gives a link's target in encrypted form](https://docs.kernel.org/filesystems/fscrypt.html#without-the-key), which reads as a link that leads nowhere. That breaks the rule that "could not tell" is never shown as healthy. The mark for an encrypted file does not say whether it is locked, so treating every broken link that has it as unreadable would raise false alarms in an unlocked folder. Lifting this needs a way to tell the two apart, tried on a locked folder.
 - **overlay is not on the list of local types,** because its layers can be on any other filesystem. The root is checked before any path, so on a system whose root is an overlay, as in most containers, a run refuses the manifest and checks nothing. Looking at where the layers are could lift this, once someone needs it.
 
 ## Manifests
