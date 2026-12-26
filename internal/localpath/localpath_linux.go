@@ -291,6 +291,9 @@ func (h *Held) Follow(ctx context.Context) error {
 // Kind says what it is.
 func (h *Held) Kind() Kind { return kindOf(h.stat) }
 
+// Mode is its permissions, with the set-user, set-group and sticky bits.
+func (h *Held) Mode() uint32 { return uint32(h.stat.Mode) &^ unix.S_IFMT }
+
 // Executable reports whether this user may run it.
 func (h *Held) Executable() (bool, error) {
 	err := mayExecute(h.fd)

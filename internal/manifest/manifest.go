@@ -31,7 +31,9 @@ type Item struct {
 	// Target is the path a link must hold. It is never shown.
 	Target     string
 	Executable bool
-	NotEmpty   bool
+	// Mode is four octal digits, or empty where any will do.
+	Mode     string
+	NotEmpty bool
 	// Outcomes has an entry for every code this item can be found to have.
 	Outcomes map[Code]Outcome
 }
@@ -58,11 +60,12 @@ const (
 	IsLink        Code = "is-link"
 	WrongTarget   Code = "wrong-target"
 	NotExecutable Code = "not-executable"
+	WrongMode     Code = "wrong-mode"
 	Empty         Code = "empty"
 	CouldNotTell  Code = "could-not-tell"
 )
 
-var codes = []Code{Missing, Present, WrongType, IsLink, WrongTarget, NotExecutable, Empty, CouldNotTell}
+var codes = []Code{Missing, Present, WrongType, IsLink, WrongTarget, NotExecutable, WrongMode, Empty, CouldNotTell}
 
 // codes are those this item can be found to have.
 func (i Item) codes() []Code {
@@ -80,6 +83,8 @@ func (i Item) codes() []Code {
 			return i.Target == ""
 		case NotExecutable:
 			return !i.Executable
+		case WrongMode:
+			return i.Mode == ""
 		case Empty:
 			return !i.NotEmpty
 		}

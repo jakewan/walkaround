@@ -4,6 +4,7 @@ package check
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -231,6 +232,11 @@ func look(ctx context.Context, item manifest.Item, home string) []Finding {
 			cannotTell(askErr)
 		} else if !executable {
 			add(manifest.NotExecutable, "is not executable")
+		}
+	}
+	if item.Mode != "" {
+		if mode := fmt.Sprintf("%04o", held.Mode()); mode != item.Mode {
+			add(manifest.WrongMode, "has mode "+mode+", not "+item.Mode)
 		}
 	}
 	if item.NotEmpty {

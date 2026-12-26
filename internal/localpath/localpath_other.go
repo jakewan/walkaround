@@ -27,6 +27,9 @@ func (h *Held) Target() (string, error) { return "", ErrUnsupported }
 // Follow holds what a link leads to in place of the link.
 func (h *Held) Follow(context.Context) error { return ErrUnsupported }
 
+// Mode is its permissions, with the set-user, set-group and sticky bits.
+func (h *Held) Mode() uint32 { return 0 }
+
 // Executable reports whether this user may run it.
 func (h *Held) Executable() (bool, error) { return false, ErrUnsupported }
 

@@ -314,6 +314,41 @@ func TestCheckAsksAboutTheNameItself(t *testing.T) {
 	})
 }
 
+func TestCheckAsksForAMode(t *testing.T) {
+	h := newHome(t)
+	set := func(name string, mode uint32) {
+		h.file(name, "", 0o600)
+		// os.Chmod has its own spelling for the sticky bit.
+		if err := syscall.Chmod(filepath.Join(h.dir, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("key", 0o600)
+	set("open", 0o644)
+	set("sticky", 0o1600)
+	set("none", 0)
+	h.link("~/key", "to-key")
+
+	expectItem(t, h, `{path: ~/key, mode: "0600"}`)
+	expectItem(t, h, `{path: ~/to-key, mode: "0600"}`)
+	expectItem(t, h, `{path: ~/none, mode: "0000"}`)
+	expectItem(t, h, `{path: ~/open, mode: "0600"}`, "~/open has mode 0644, not 0600")
+	expectItem(t, h, `{path: ~/sticky, mode: "0600"}`, "~/sticky has mode 1600, not 0600")
+	expectItem(t, h, `{path: ~/key, executable: true, mode: "0700"}`, "~/key is not executable", "~/key has mode 0600, not 0700")
+}
+
+// A mild finding must not hide a severe one about the same path.
+func TestCheckAnswersEveryQuestion(t *testing.T) {
+	h := newHome(t)
+	h.file("tool", "", 0o644)
+	h.manifest(oneItem(`{path: ~/tool, executable: true, mode: "0755", severity: {missing: warn, wrong-type: warn, not-executable: warn, wrong-mode: fail, could-not-tell: warn}}`))
+	code, stdout, _ := h.check()
+	const want = "FAIL  one\n      ~/tool is not executable (warn)\n      ~/tool has mode 0644, not 0755\n"
+	if code != 1 || !strings.HasPrefix(stdout, want) {
+		t.Errorf("status %d, stdout:\n%s", code, stdout)
+	}
+}
+
 // Nothing the tool reads or is started with may reach its output, apart from
 // what the manifest means to be shown.
 func TestCheckKeepsSecrets(t *testing.T) {
@@ -333,6 +368,7 @@ func TestCheckKeepsSecrets(t *testing.T) {
 		"a target that is right":   item("{path: ~/link, target: /" + secret + "}"),
 		"a target with no meaning": item("{path: ~/link, target: " + secret + "}"),
 		"a link that is a problem": item("{path: ~/link, absent: true}"),
+		"a mode with no meaning":   item("{path: ~/link, mode: " + secret + "}"),
 		"a name in a folder":       item("{path: ~/folder, not-empty: true}") + "      - {path: ~/gone}\n",
 		"a value with no meaning":  item("{path: ~/x, type: " + secret + "}"),
 		"a field with no meaning":  item("{path: ~/x, " + secret + ": 1}"),

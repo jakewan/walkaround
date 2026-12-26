@@ -144,7 +144,7 @@ func parseCheck(node *yaml.Node) (Check, error) {
 }
 
 func parseItem(node *yaml.Node, check fields) (Item, error) {
-	f, err := fieldsOf(node, "an item", "path", "label", "absent", "type", "not-a-link", "target", "executable", "not-empty", "severity", "remedy")
+	f, err := fieldsOf(node, "an item", "path", "label", "absent", "type", "not-a-link", "target", "executable", "mode", "not-empty", "severity", "remedy")
 	if err != nil {
 		return Item{}, err
 	}
@@ -161,7 +161,7 @@ func parseItem(node *yaml.Node, check fields) (Item, error) {
 		return Item{}, err
 	}
 	if i.Absent {
-		for _, field := range []string{"type", "not-a-link", "target", "executable", "not-empty"} {
+		for _, field := range []string{"type", "not-a-link", "target", "executable", "mode", "not-empty"} {
 			if f.has(field) {
 				return Item{}, refuse(f.values[field], "absent cannot be combined with %s", field)
 			}
@@ -183,6 +183,11 @@ func parseItem(node *yaml.Node, check fields) (Item, error) {
 	if i.Executable, err = f.flag("executable"); err != nil {
 		return Item{}, err
 	}
+	if f.has("mode") {
+		if i.Mode, err = f.mode("mode"); err != nil {
+			return Item{}, err
+		}
+	}
 	if i.NotEmpty, err = f.flag("not-empty"); err != nil {
 		return Item{}, err
 	}
@@ -199,8 +204,12 @@ func parseItem(node *yaml.Node, check fields) (Item, error) {
 		}
 		i.Type = implied.by
 	}
-	if i.Type == Link && i.NotALink {
-		return Item{}, refuse(f.values["not-a-link"], "not-a-link is not for a link")
+	if i.Type == Link {
+		for _, field := range []string{"not-a-link", "mode"} {
+			if f.has(field) {
+				return Item{}, refuse(f.values[field], "%s is not for a link", field)
+			}
+		}
 	}
 
 	possible := map[Code]bool{}
@@ -341,6 +350,17 @@ func (f fields) path(field string) (string, error) {
 		return "", refuse(f.values[field], `%s must start with / or ~/ and have no empty, "." or ".." part`, field)
 	}
 	return path, nil
+}
+
+// mode reads permissions. Without quotes YAML takes them for a number, so the
+// refusal shows how to write them.
+func (f fields) mode(field string) (string, error) {
+	value := f.values[field]
+	notOctal := func(r rune) bool { return r < '0' || r > '7' }
+	if value.Kind != yaml.ScalarNode || value.Tag != "!!str" || len(value.Value) != 4 || strings.ContainsFunc(value.Value, notOctal) {
+		return "", refuse(value, `%s must be four octal digits in quotes, such as "0600"`, field)
+	}
+	return value.Value, nil
 }
 
 // name reads something that can be typed as an argument.
