@@ -153,8 +153,8 @@ func work(ctx context.Context, c manifest.Check, ask asker, send func(progress))
 			send(progress{findings: slices.Concat(now, []Finding{unfinished(c, "The check crashed.")}), done: true})
 		}
 	}()
-	add := func(found []Finding) {
-		now = slices.Concat(before, found)
+	add := func(more []Finding) {
+		now = slices.Concat(before, more)
 		send(progress{findings: now})
 	}
 	if c.When != nil {
@@ -174,14 +174,14 @@ func work(ctx context.Context, c manifest.Check, ask asker, send func(progress))
 		}
 	}
 	for _, item := range c.Items {
-		found := ask.look(ctx, item, add)
+		findings := ask.look(ctx, item, add)
 		if ctx.Err() != nil {
 			// Not being able to tell is then only being told to stop, which says
 			// nothing about the item.
-			add(slices.DeleteFunc(found, func(f Finding) bool { return f.Code == manifest.CouldNotTell }))
+			add(slices.DeleteFunc(findings, func(f Finding) bool { return f.Code == manifest.CouldNotTell }))
 			return
 		}
-		add(found)
+		add(findings)
 		before = now
 	}
 	send(progress{findings: now, done: true})
@@ -217,112 +217,131 @@ func result(c manifest.Check, end progress) Result {
 	return r
 }
 
-// look returns everything wrong with one path. A path that is not the kind of
-// thing asked for ends it, and every question after that is answered on its own,
-// so that a mild finding never hides a severe one. What it has found by a point
-// it may not get past goes to soFar, each time replacing the last.
+// look returns everything wrong with one path. What it has found by a point it
+// may not get past goes to soFar, each time replacing the last.
 func look(ctx context.Context, item manifest.Item, home string, soFar func([]Finding)) []Finding {
-	var found []Finding
-	add := func(code manifest.Code, says string) {
-		found = append(found, Finding{Code: code, Subject: shown(item.Path, item.Label), Says: says, Outcome: item.Outcomes[code]})
+	held, ended := reach(ctx, item, home)
+	if held == nil {
+		return ended
 	}
-	cannotTell := func(err error) { add(manifest.CouldNotTell, "could not be checked: "+reason(err)) }
+	defer held.Close()
+	return examine(ctx, item, held, soFar)
+}
 
+// reach holds what is at an item's path, if it is the kind of thing asked for.
+// Otherwise nothing is held, and the findings are all there is to say: none for
+// a path that is rightly absent.
+func reach(ctx context.Context, item manifest.Item, home string) (*localpath.Held, []Finding) {
+	end := func(code manifest.Code, says string) (*localpath.Held, []Finding) {
+		return nil, []Finding{found(item, code, says)}
+	}
 	path, pathErr := expand(item.Path, home)
 	target, targetErr := expand(item.Target, home)
 	within, withinErr := expand(item.LinksStayIn, home)
 	if err := errors.Join(pathErr, targetErr, withinErr); err != nil {
-		cannotTell(err)
-		return found
+		return nil, []Finding{notTold(item, err)}
 	}
 	held, err := localpath.HoldName(ctx, path, within)
-	if err == nil {
-		defer held.Close()
-	}
-	if errors.Is(err, localpath.ErrMissing) && item.Absent {
-		return nil
-	}
-	if err == nil && item.Absent {
-		add(manifest.Present, "is there but should not be")
-		return found
-	}
-	if err == nil && held.Kind() == localpath.KindLink {
-		if item.NotALink {
-			add(manifest.IsLink, "is a link")
-			return found
-		}
-		if item.Target != "" {
-			actual, readErr := held.Target()
-			if readErr != nil {
-				cannotTell(readErr)
-				return found
-			}
-			if actual != target {
-				add(manifest.WrongTarget, "does not hold the expected target")
-				return found
-			}
-		}
-		err = held.Follow(ctx)
-	} else if err == nil && item.Type == manifest.Link {
-		add(manifest.WrongType, "is not a link")
-		return found
-	}
-	if errors.Is(err, localpath.ErrMissing) {
-		add(manifest.Missing, "is missing")
-		return found
-	}
-	if errors.Is(err, localpath.ErrLeaves) {
-		add(manifest.LinkLeaves, leaves(1, false))
-		return found
-	}
 	if err != nil {
-		cannotTell(err)
-		return found
+		if item.Absent && errors.Is(err, localpath.ErrMissing) {
+			return nil, nil
+		}
+		return nil, []Finding{unreached(item, err)}
 	}
+	keep := false
+	defer func() {
+		if !keep {
+			held.Close()
+		}
+	}()
 
+	isLink := held.Kind() == localpath.KindLink
+	switch {
+	case item.Absent:
+		return end(manifest.Present, "is there but should not be")
+	case isLink && item.NotALink:
+		return end(manifest.IsLink, "is a link")
+	case !isLink && item.Type == manifest.Link:
+		return end(manifest.WrongType, "is not a link")
+	}
+	if item.Target != "" {
+		actual, readErr := held.Target()
+		if readErr != nil {
+			return nil, []Finding{notTold(item, readErr)}
+		}
+		if actual != target {
+			return end(manifest.WrongTarget, "does not hold the expected target")
+		}
+	}
+	if isLink {
+		if err = held.Follow(ctx); err != nil {
+			return nil, []Finding{unreached(item, err)}
+		}
+	}
 	switch {
 	case item.Type == manifest.File && held.Kind() != localpath.KindFile:
-		add(manifest.WrongType, "is not a file")
-		return found
+		return end(manifest.WrongType, "is not a file")
 	case item.Type == manifest.Directory && held.Kind() != localpath.KindDirectory:
-		add(manifest.WrongType, "is not a directory")
-		return found
+		return end(manifest.WrongType, "is not a directory")
 	}
+	keep = true
+	return held, nil
+}
+
+// examine answers every question asked of what was reached, each on its own, so
+// that a mild finding never hides a severe one.
+func examine(ctx context.Context, item manifest.Item, held *localpath.Held, soFar func([]Finding)) []Finding {
+	var all []Finding
 	if item.Executable {
-		if executable, askErr := held.Executable(); askErr != nil {
-			cannotTell(askErr)
+		if executable, err := held.Executable(); err != nil {
+			all = append(all, notTold(item, err))
 		} else if !executable {
-			add(manifest.NotExecutable, "is not executable")
+			all = append(all, found(item, manifest.NotExecutable, "is not executable"))
 		}
 	}
 	if item.Mode != "" {
 		if mode := fmt.Sprintf("%04o", held.Mode()); mode != item.Mode {
-			add(manifest.WrongMode, "has mode "+mode+", not "+item.Mode)
+			all = append(all, found(item, manifest.WrongMode, "has mode "+mode+", not "+item.Mode))
 		}
 	}
 	if item.NotEmpty {
-		if empty, askErr := held.Empty(); askErr != nil {
-			cannotTell(askErr)
+		if empty, err := held.Empty(); err != nil {
+			all = append(all, notTold(item, err))
 		} else if empty {
-			add(manifest.Empty, "is empty")
+			all = append(all, found(item, manifest.Empty, "is empty"))
 		}
 	}
 	if item.LinksStayIn != "" {
-		before := found
-		count, askErr := held.Leaving(ctx, func(count int) {
-			found = slices.Clone(before)
-			add(manifest.LinkLeaves, leaves(count, true))
-			soFar(found)
+		count, err := held.Leaving(ctx, func(count int) {
+			soFar(slices.Concat(all, []Finding{found(item, manifest.LinkLeaves, leaves(count, true))}))
 		})
-		found = before
 		if count > 0 {
-			add(manifest.LinkLeaves, leaves(count, askErr != nil))
+			all = append(all, found(item, manifest.LinkLeaves, leaves(count, err != nil)))
 		}
-		if askErr != nil {
-			add(manifest.CouldNotTell, "could not be checked in full: "+reason(askErr))
+		if err != nil {
+			all = append(all, found(item, manifest.CouldNotTell, "could not be checked in full: "+reason(err)))
 		}
 	}
-	return found
+	return all
+}
+
+func found(item manifest.Item, code manifest.Code, says string) Finding {
+	return Finding{Code: code, Subject: shown(item.Path, item.Label), Says: says, Outcome: item.Outcomes[code]}
+}
+
+func notTold(item manifest.Item, err error) Finding {
+	return found(item, manifest.CouldNotTell, "could not be checked: "+reason(err))
+}
+
+// unreached says why nothing could be held at an item's path.
+func unreached(item manifest.Item, err error) Finding {
+	switch {
+	case errors.Is(err, localpath.ErrMissing):
+		return found(item, manifest.Missing, "is missing")
+	case errors.Is(err, localpath.ErrLeaves):
+		return found(item, manifest.LinkLeaves, leaves(1, false))
+	}
+	return notTold(item, err)
 }
 
 // leaves says how many links leave. more is for when there can be others.
