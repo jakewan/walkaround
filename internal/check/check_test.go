@@ -162,15 +162,18 @@ func TestRunNeverLosesWhatItWasTold(t *testing.T) {
 // told before that is.
 func TestRunTellsStoppingFromNotBeingAbleToTell(t *testing.T) {
 	for range 50 {
+		ctx, stop := context.WithCancel(t.Context())
 		look := func(ctx context.Context, i manifest.Item, soFar func([]Finding)) []Finding {
 			all := []Finding{{Code: manifest.CouldNotTell, Subject: i.Path, Says: "real"}}
 			soFar(all)
+			// Stopping it here, not by a time limit, fixes the order.
+			stop()
 			<-ctx.Done()
 			all = append(all, Finding{Code: manifest.CouldNotTell, Subject: i.Path, Says: "stopped"})
 			soFar(all)
 			return all
 		}
-		r := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{item("/a", manifest.Warn)}}}, time.Millisecond, asker{look: look})[0]
+		r := runEach(ctx, []manifest.Check{{Name: "one", Items: []manifest.Item{item("/a", manifest.Warn)}}}, limit, asker{look: look})[0]
 		if len(r.Findings) != 2 || r.Findings[0].Says != "real" || r.Findings[1].Subject != "" {
 			t.Fatalf("got %+v, want what could not be told, then that the check stopped", r.Findings)
 		}
