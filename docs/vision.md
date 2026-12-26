@@ -68,6 +68,8 @@ The tool reads the list of mounted filesystems first, then walks the path one pa
 
 Two lookups come before any of this. The tool has to open `/proc` to read the list, and it confirms that what it reached is the kernel's own. And Go's runtime reads a few kernel files under `/proc` and `/sys` as any Go program starts.
 
+**A link has left a folder once following it needs anything outside.** The way that was taken to the folder is known already, so a link may go out and come back by that way, as an absolute link into a repository does. Any other name outside means it has left, and is not looked up, even where it would have led back in.
+
 This has costs:
 
 - A local disk that mounts itself on demand always reads as "could not tell".
@@ -83,12 +85,13 @@ A manifest is one YAML file holding everything checked on one machine. By defaul
 - **Each check has a name, a kind, a severity and a remedy,** and may belong to a group. The kind decides which other fields are allowed.
 - **Severity is one of three.** `fail` makes the run fail. `warn` and `info` are shown and do not.
 - **Findings can differ.** Where a check can fail in more than one way, each way can have its own severity and remedy. If the severities differ, the manifest must say which one "could not tell" takes.
-- **A check can have conditions,** such as a path existing or a program being installed. Where they are not met, it is not run. Where one cannot be determined, the check is "could not tell", so an unreadable condition never switches a check off unnoticed. A condition that a program is installed looks where installers put programs, not at the caller's `PATH`.
+- **A check can have a condition,** such as a path existing or a program being installed. Where it is not met, the check is not run. Where it cannot be determined, the check is "could not tell", so an unreadable condition never switches a check off unnoticed. A check has at most one until something needs more. A condition that a program is installed looks where installers put programs, not at the caller's `PATH`.
 
-**Everything in a manifest must be safe to paste anywhere, with two exceptions,** because the output can show any of it and output travels.
+**Everything in a manifest must be safe to paste anywhere, with three exceptions,** because the output can show any of it and output travels.
 
 - **A path can carry a label.** Some real paths hold a name that should stay private, such as a key file named after its machine. The output then shows the label in place of the path, in text and in JSON.
 - **A link's expected target is never shown,** and neither is where the link really points.
+- **The folder that links must stay in is never shown.** The output says only that some lead outside it.
 
 The manifest itself still holds those names, so it belongs somewhere they are acceptable. Names, labels, remedies and other wording are shown as written. Private names outside paths are an [open question](#how-does-a-manifest-name-a-private-service-or-variable).
 
@@ -109,7 +112,7 @@ walkaround check [--manifest FILE] [--all] [--json] [NAME...]
 
 - **`NAME` is a check or a group.** One the manifest does not have is an error, so a typing mistake never looks like a healthy result.
 - **By default,** only what needs attention, each with its remedy, then one line counting the rest, with checks that were not run counted apart from those that passed.
-- **With `--all`,** the checks that passed too, by name.
+- **With `--all`,** the checks that passed, or were not run, too, by name.
 - **With `--json`,** the same results in a versioned format, for agents and other tools.
 - **"Could not tell" and "not run" are states of their own,** never shown as healthy.
 - **Severity belongs to the result,** so every reader sees the same one. Where it rises with how long a problem has existed, whatever makes the check applies that limit: the tool for a built-in, the writer for a result file. No check in the first stage needs that, so it arrives with the first one that does.
