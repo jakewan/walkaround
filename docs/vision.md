@@ -91,7 +91,7 @@ A manifest is one YAML file holding everything checked on one machine. By defaul
 
 - **A path can carry a label.** Some real paths hold a name that should stay private, such as a key file named after its machine. The output then shows the label in place of the path, in text and in JSON.
 - **A link's expected target is never shown,** and neither is where the link really points.
-- **The folder that links must stay in is never shown.** The output says only that some lead outside it.
+- **The output never says which folder links must stay in,** only that some lead outside it. The folder is the item's own path or one above it, so a path without a label shows it.
 
 The manifest itself still holds those names, so it belongs somewhere they are acceptable. Names, labels, remedies and other wording are shown as written. Private names outside paths are an [open question](#how-does-a-manifest-name-a-private-service-or-variable).
 

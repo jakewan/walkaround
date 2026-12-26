@@ -55,9 +55,9 @@ A check's name is made of letters, digits, `-`, `_` and `.`. Every item has a `p
 | `not-empty: true`         | is a directory with something in it                                              |
 | `links-stay-in: ~/a-repo` | is a directory, and neither it nor any link inside it leads out of that folder   |
 
-`label` is shown in place of a path that should stay private. A `target` and a `links-stay-in` folder are never shown.
+`label` is shown in place of a path that should stay private. The output never says what a `target` or a `links-stay-in` folder is. That folder is part of the item's own path, though, so where it should stay private, give the item a `label`.
 
-- **`target` compares the link's own text,** with `~/` filled in. A relative link never matches, even one that leads to the right place, and neither does one whose text ends in `/`. Where a link leads to another link, give the path it holds, not where the second one ends up.
+- **`target` compares the link's own text,** with `~/` filled in. A relative link never matches, even one that leads to the right place, and neither does one whose text ends in `/`, unless it is only `/`. Where a link leads to another link, give the path it holds, not where the second one ends up.
 - **`links-stay-in` is the item's own path or a folder above it,** written the same way: both with `~/`, or both in full. A link may go out of the folder and back in only by the way the folder's own path goes. Links that leave are counted and not named, and a link that leads nowhere is fine unless it points outside.
 - **`absent` also passes where the folder that would hold the path is missing.** Check that folder too, if it matters.
 - **`absent` goes with no other question,** and `type: link` and `target` only with each other.
