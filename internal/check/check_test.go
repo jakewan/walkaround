@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +123,57 @@ func TestRunKeepsWhatAnItemFoundSoFar(t *testing.T) {
 				t.Errorf("got %+v, want the missing path, the latest count, then that the check stopped", results[0])
 			}
 		})
+	}
+}
+
+// Time can run out while a finding is being replaced by the next. Whatever had
+// been told by then is kept, however the two fall together.
+func TestRunNeverLosesWhatItWasTold(t *testing.T) {
+	for range 300 {
+		told := make(chan int, 1)
+		look := func(ctx context.Context, _ manifest.Item, soFar func([]Finding)) []Finding {
+			last := 0
+			var all []Finding
+			for n := 1; ctx.Err() == nil; n++ {
+				all = []Finding{{Code: manifest.LinkLeaves, Says: strconv.Itoa(n)}}
+				soFar(all)
+				if ctx.Err() == nil {
+					last = n
+				}
+			}
+			told <- last
+			return all
+		}
+		r := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{item("/a", manifest.Warn)}}}, time.Millisecond, asker{look: look})[0]
+		last, kept := <-told, 0
+		if len(r.Findings) == 2 {
+			var err error
+			if kept, err = strconv.Atoi(r.Findings[0].Says); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if kept < last {
+			t.Fatalf("kept finding %d, but had been told %d in time", kept, last)
+		}
+	}
+}
+
+// Being told to stop is not something wrong with the item, but what could not be
+// told before that is.
+func TestRunTellsStoppingFromNotBeingAbleToTell(t *testing.T) {
+	for range 50 {
+		look := func(ctx context.Context, i manifest.Item, soFar func([]Finding)) []Finding {
+			all := []Finding{{Code: manifest.CouldNotTell, Subject: i.Path, Says: "real"}}
+			soFar(all)
+			<-ctx.Done()
+			all = append(all, Finding{Code: manifest.CouldNotTell, Subject: i.Path, Says: "stopped"})
+			soFar(all)
+			return all
+		}
+		r := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{item("/a", manifest.Warn)}}}, time.Millisecond, asker{look: look})[0]
+		if len(r.Findings) != 2 || r.Findings[0].Says != "real" || r.Findings[1].Subject != "" {
+			t.Fatalf("got %+v, want what could not be told, then that the check stopped", r.Findings)
+		}
 	}
 }
 

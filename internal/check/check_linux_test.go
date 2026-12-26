@@ -48,3 +48,26 @@ func TestLookTellsOfEachFindingAsItIsMade(t *testing.T) {
 		t.Errorf("ended with %q", got)
 	}
 }
+
+// Not knowing the home directory leaves only the target unknown. What is plain
+// without it is still said.
+func TestATargetIsOnlyNeededForALink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink("/elsewhere", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]manifest.Code{
+		dir:                          manifest.WrongType,
+		filepath.Join(dir, "absent"): manifest.Missing,
+		filepath.Join(dir, "link"):   manifest.CouldNotTell,
+	} {
+		i := manifest.Item{Path: path, Type: manifest.Link, Target: "~/marker"}
+		if got := look(t.Context(), i, "", nil); len(got) != 1 || got[0].Code != want {
+			t.Errorf("an item at %s: %+v, want %s", filepath.Base(path), got, want)
+		}
+		met, err := holds(t.Context(), manifest.Condition{Path: path, Target: "~/marker"}, "")
+		if met || (err != nil) != (want == manifest.CouldNotTell) {
+			t.Errorf("a condition on %s: %v, %v", filepath.Base(path), met, err)
+		}
+	}
+}

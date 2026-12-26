@@ -111,38 +111,36 @@ type progress struct {
 func runOne(ctx context.Context, c manifest.Check, limit time.Duration, ask asker) progress {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	// It holds only the latest, so that sending never waits and what was found
-	// before the time ran out is there to be read.
+	// It always holds the latest, except for the moment it takes to replace it.
+	// So taking from it waits for that, and never finds nothing there.
 	latest := make(chan progress, 1)
-	go work(ctx, c, ask, func(p progress) {
-		select {
-		case <-latest:
-		default:
-		}
-		latest <- p
-	})
+	latest <- progress{}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		work(ctx, c, ask, func(p progress) {
+			<-latest
+			latest <- p
+		})
+	}()
 
-	var last progress
-	for !last.done {
-		select {
-		case last = <-latest:
-			continue
-		case <-ctx.Done():
-		}
-		// Both can be ready at once, so take what was already found.
-		select {
-		case last = <-latest:
-		default:
-		}
-		if !last.done {
-			return progress{findings: append(last.findings, unfinished(c, "The check did not finish in time."))}
-		}
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+	}
+	last := <-latest
+	// Put back, or a check that is only slow would wait here for good, holding
+	// files open.
+	latest <- last
+	if !last.done {
+		last.findings = slices.Concat(last.findings, []Finding{unfinished(c, "The check did not finish in time.")})
 	}
 	return last
 }
 
 // work looks at each item in turn, where the check's condition is met. It sends
-// all it has found each time that changes.
+// all it has found each time that changes, until it is told to stop. From then on
+// not being able to tell can be only that, which says nothing about the item.
 func work(ctx context.Context, c manifest.Check, ask asker, send func(progress)) {
 	// before is what earlier items found, and now adds the one being looked at.
 	// Each send has a slice of its own, since the last can still be being read.
@@ -153,9 +151,11 @@ func work(ctx context.Context, c manifest.Check, ask asker, send func(progress))
 			send(progress{findings: slices.Concat(now, []Finding{unfinished(c, "The check crashed.")}), done: true})
 		}
 	}()
-	add := func(more []Finding) {
-		now = slices.Concat(before, more)
-		send(progress{findings: now})
+	soFar := func(more []Finding) {
+		if ctx.Err() == nil {
+			now = slices.Concat(before, more)
+			send(progress{findings: now})
+		}
 	}
 	if c.When != nil {
 		met, err := ask.holds(ctx, *c.When)
@@ -174,14 +174,12 @@ func work(ctx context.Context, c manifest.Check, ask asker, send func(progress))
 		}
 	}
 	for _, item := range c.Items {
-		findings := ask.look(ctx, item, add)
+		findings := ask.look(ctx, item, soFar)
 		if ctx.Err() != nil {
-			// Not being able to tell is then only being told to stop, which says
-			// nothing about the item.
-			add(slices.DeleteFunc(findings, func(f Finding) bool { return f.Code == manifest.CouldNotTell }))
 			return
 		}
-		add(findings)
+		now = slices.Concat(before, findings)
+		send(progress{findings: now})
 		before = now
 	}
 	send(progress{findings: now, done: true})
@@ -236,9 +234,8 @@ func reach(ctx context.Context, item manifest.Item, home string) (*localpath.Hel
 		return nil, []Finding{found(item, code, says)}
 	}
 	path, pathErr := expand(item.Path, home)
-	target, targetErr := expand(item.Target, home)
 	within, withinErr := expand(item.LinksStayIn, home)
-	if err := errors.Join(pathErr, targetErr, withinErr); err != nil {
+	if err := errors.Join(pathErr, withinErr); err != nil {
 		return nil, []Finding{notTold(item, err)}
 	}
 	held, err := localpath.HoldName(ctx, path, within)
@@ -265,11 +262,11 @@ func reach(ctx context.Context, item manifest.Item, home string) (*localpath.Hel
 		return end(manifest.WrongType, "is not a link")
 	}
 	if item.Target != "" {
-		actual, readErr := held.Target()
-		if readErr != nil {
-			return nil, []Finding{notTold(item, readErr)}
+		matches, matchErr := holdsTarget(held, item.Target, home)
+		if matchErr != nil {
+			return nil, []Finding{notTold(item, matchErr)}
 		}
-		if actual != target {
+		if !matches {
 			return end(manifest.WrongTarget, "does not hold the expected target")
 		}
 	}
@@ -361,12 +358,23 @@ func leaves(count int, more bool) string {
 	return fmt.Sprintf("has %s%d links that lead outside the folder they must stay in", atLeast, count)
 }
 
+// holdsTarget compares a link's own text with a target. It is asked only once
+// there is a link, so that not knowing home hides nothing that is plain without
+// it.
+func holdsTarget(link *localpath.Held, target, home string) (bool, error) {
+	want, err := expand(target, home)
+	if err != nil {
+		return false, err
+	}
+	actual, err := link.Target()
+	return err == nil && actual == want, err
+}
+
 // holds reports whether a condition is met. A target is compared as text and
 // never followed, so where the link leads does not matter.
 func holds(ctx context.Context, when manifest.Condition, home string) (bool, error) {
-	path, pathErr := expand(when.Path, home)
-	target, targetErr := expand(when.Target, home)
-	if err := errors.Join(pathErr, targetErr); err != nil {
+	path, err := expand(when.Path, home)
+	if err != nil {
 		return false, err
 	}
 	held, err := localpath.HoldName(ctx, path, "")
@@ -382,8 +390,7 @@ func holds(ctx context.Context, when manifest.Condition, home string) (bool, err
 		if !isLink {
 			return false, nil
 		}
-		actual, readErr := held.Target()
-		return readErr == nil && actual == target, readErr
+		return holdsTarget(held, when.Target, home)
 	}
 	if isLink {
 		err = held.Follow(ctx)
