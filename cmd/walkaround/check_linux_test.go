@@ -229,6 +229,48 @@ func oneItem(fields string) string {
 	return "checks:\n  - name: one\n    kind: path\n    severity: fail\n    remedy: Fix it.\n    items:\n      - " + fields + "\n"
 }
 
+// codes has the code that goes with each thing an item can be found to be, by
+// words that only it uses.
+var codes = map[string]string{
+	"is missing":                        "missing",
+	"is there but should not be":        "present",
+	"is a link":                         "is-link",
+	"is not a ":                         "wrong-type",
+	"does not hold the expected target": "wrong-target",
+	"is not executable":                 "not-executable",
+	"has mode ":                         "wrong-mode",
+	"outside the folder":                "link-leaves",
+	"could not be checked":              "could-not-tell",
+}
+
+// expectCodes wants the JSON to give each finding the code its words go with. The
+// code is what picks its severity and remedy.
+func expectCodes(t *testing.T, h home) {
+	t.Helper()
+	_, stdout, _ := h.check("--json")
+	var got struct {
+		Checks []struct {
+			Findings []struct{ Code, Says string }
+		}
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range got.Checks {
+		for _, f := range c.Findings {
+			var want []string
+			for words, code := range codes {
+				if strings.Contains(f.Says, words) {
+					want = append(want, code)
+				}
+			}
+			if len(want) != 1 || f.Code != want[0] {
+				t.Errorf("%q has the code %s, want %q", f.Says, f.Code, want)
+			}
+		}
+	}
+}
+
 // expectItem wants the item to be found with each of want, in order, or to pass
 // where there are none.
 func expectItem(t *testing.T, h home, fields string, want ...string) {
@@ -247,7 +289,9 @@ func expectItem(t *testing.T, h home, fields string, want ...string) {
 	}
 	if code != wantCode || stdout != shown {
 		t.Errorf("%s: status %d, %s\ngot:\n%s\nwant:\n%s", fields, code, stderr, stdout, shown)
+		return
 	}
+	expectCodes(t, h)
 }
 
 func TestCheckAsksAboutTheNameItself(t *testing.T) {

@@ -9,9 +9,10 @@ import (
 	"github.com/jakewan/walkaround/internal/manifest"
 )
 
-// A tree can hold something that is never read to the end, so each link that
-// leaves is told at once, beside what the same item was already found to be.
-func TestLookTellsOfEachLinkAsItIsFound(t *testing.T) {
+// A tree can hold something that is never read to the end, so whatever is found
+// is told at once: what the item is before its tree is read, then each link that
+// leaves.
+func TestLookTellsOfEachFindingAsItIsMade(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"a", "b"} {
 		if err := os.Symlink("/gone", filepath.Join(dir, name)); err != nil {
@@ -35,8 +36,10 @@ func TestLookTellsOfEachLinkAsItIsFound(t *testing.T) {
 	}
 	last := look(t.Context(), i, "", func(found []Finding) { told = append(told, says(found)) })
 	want := [][]string{
+		{mode},
 		{mode, "has at least 1 link that leads outside the folder it must stay in"},
 		{mode, "has at least 2 links that lead outside the folder they must stay in"},
+		{mode, "has 2 links that lead outside the folder they must stay in"},
 	}
 	if !slices.EqualFunc(told, want, slices.Equal) {
 		t.Errorf("told %q, want %q", told, want)

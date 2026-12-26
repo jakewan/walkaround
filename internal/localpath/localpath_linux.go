@@ -410,7 +410,9 @@ func (h *Held) Follow(ctx context.Context) error {
 	}
 	w := h.walk
 	w.pass(h.name, target)
-	w.links++
+	if w.links++; w.links > maxLinks {
+		return ErrLinks
+	}
 	w.stopAtLink = false
 	w.release(len(w.held) - 1)
 	if err = w.to(ctx, target); err != nil {
@@ -480,7 +482,7 @@ func list(folder int, more func([]string) bool) error {
 
 // Leaving counts the links in a directory's tree that lead out of the folder it
 // was held within, and hands each new count to soFar. Links are judged and
-// never entered, and one that leads nowhere has not left.
+// never entered. A broken one has left only if it points outside.
 //
 // An error is why part of the tree went unread. The count then still holds for
 // the rest of it.

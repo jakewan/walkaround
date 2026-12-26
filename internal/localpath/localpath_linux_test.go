@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -147,6 +148,29 @@ func TestHoldNameStopsAtTheLastLink(t *testing.T) {
 			t.Errorf("kind %v, want a file", held.Kind())
 		}
 	})
+}
+
+// The kernel counts the links in a whole path, so stopping at the last one must
+// not start the count again.
+func TestFollowKeepsTheCountOfLinks(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "file"), "", 0o644)
+	link(t, ".", filepath.Join(dir, "here"))
+	link(t, "file", filepath.Join(dir, "last"))
+	for before, want := range map[int]error{maxLinks - 1: nil, maxLinks: ErrLinks} {
+		path := dir + strings.Repeat("/here", before) + "/last"
+		if _, err := os.Stat(path); (err == nil) != (want == nil) {
+			t.Fatalf("%d links before the last: the kernel says %v", before, err)
+		}
+		held, err := HoldName(t.Context(), path, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = held.Follow(t.Context()); !errors.Is(err, want) {
+			t.Errorf("%d links before the last: %v, want %v", before, err, want)
+		}
+		held.Close()
+	}
 }
 
 func TestHoldSaysWhenItMayNotLook(t *testing.T) {
@@ -342,6 +366,11 @@ func TestHoldLeavesNothingOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 			held.Close()
+			unfollowed, err := HoldName(t.Context(), filepath.Join(dir, name), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			unfollowed.Close()
 		}
 	}
 	inside := mkdir(t, filepath.Join(dir, "a/tree/sub"))

@@ -141,8 +141,8 @@ func runOne(ctx context.Context, c manifest.Check, limit time.Duration, ask aske
 	return last
 }
 
-// work looks at each item in turn, where the check's condition is met, and sends all it has found each time that
-// changes.
+// work looks at each item in turn, where the check's condition is met. It sends
+// all it has found each time that changes.
 func work(ctx context.Context, c manifest.Check, ask asker, send func(progress)) {
 	// before is what earlier items found, and now adds the one being looked at.
 	// Each send has a slice of its own, since the last can still be being read.
@@ -289,26 +289,31 @@ func reach(ctx context.Context, item manifest.Item, home string) (*localpath.Hel
 }
 
 // examine answers every question asked of what was reached, each on its own, so
-// that a mild finding never hides a severe one.
+// that a mild finding never hides a severe one. Each answer goes to soFar at
+// once, because the next question may never be answered.
 func examine(ctx context.Context, item manifest.Item, held *localpath.Held, soFar func([]Finding)) []Finding {
 	var all []Finding
+	add := func(f Finding) {
+		all = append(all, f)
+		soFar(all)
+	}
 	if item.Executable {
 		if executable, err := held.Executable(); err != nil {
-			all = append(all, notTold(item, err))
+			add(notTold(item, err))
 		} else if !executable {
-			all = append(all, found(item, manifest.NotExecutable, "is not executable"))
+			add(found(item, manifest.NotExecutable, "is not executable"))
 		}
 	}
 	if item.Mode != "" {
 		if mode := fmt.Sprintf("%04o", held.Mode()); mode != item.Mode {
-			all = append(all, found(item, manifest.WrongMode, "has mode "+mode+", not "+item.Mode))
+			add(found(item, manifest.WrongMode, "has mode "+mode+", not "+item.Mode))
 		}
 	}
 	if item.NotEmpty {
 		if empty, err := held.Empty(); err != nil {
-			all = append(all, notTold(item, err))
+			add(notTold(item, err))
 		} else if empty {
-			all = append(all, found(item, manifest.Empty, "is empty"))
+			add(found(item, manifest.Empty, "is empty"))
 		}
 	}
 	if item.LinksStayIn != "" {
@@ -316,10 +321,10 @@ func examine(ctx context.Context, item manifest.Item, held *localpath.Held, soFa
 			soFar(slices.Concat(all, []Finding{found(item, manifest.LinkLeaves, leaves(count, true))}))
 		})
 		if count > 0 {
-			all = append(all, found(item, manifest.LinkLeaves, leaves(count, err != nil)))
+			add(found(item, manifest.LinkLeaves, leaves(count, err != nil)))
 		}
 		if err != nil {
-			all = append(all, found(item, manifest.CouldNotTell, "could not be checked in full: "+reason(err)))
+			add(found(item, manifest.CouldNotTell, "could not be checked in full: "+reason(err)))
 		}
 	}
 	return all
