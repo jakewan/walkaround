@@ -63,8 +63,8 @@ func Failed(results []Result) bool {
 // ~ stands for.
 func Run(ctx context.Context, checks []manifest.Check, home string) []Result {
 	return runEach(ctx, checks, limit, asker{
-		look: func(ctx context.Context, item manifest.Item, soFar func([]Finding)) []Finding {
-			return look(ctx, item, home, soFar)
+		look: func(ctx context.Context, item manifest.Item, tell func([]Finding)) {
+			look(ctx, item, home, tell)
 		},
 		holds: func(ctx context.Context, when manifest.Condition) (bool, error) {
 			return holds(ctx, when, home)
@@ -78,7 +78,10 @@ type asker struct {
 	holds func(ctx context.Context, when manifest.Condition) (bool, error)
 }
 
-type looker func(ctx context.Context, item manifest.Item, soFar func([]Finding)) []Finding
+// looker tells of everything wrong with one path, each time replacing what it
+// last told. Telling is the only way to report a finding, so that none is kept
+// back to be lost when time runs out.
+type looker func(ctx context.Context, item manifest.Item, tell func([]Finding))
 
 func runEach(ctx context.Context, checks []manifest.Check, limit time.Duration, ask asker) []Result {
 	results := make([]Result, len(checks))
@@ -151,7 +154,7 @@ func work(ctx context.Context, c manifest.Check, ask asker, send func(progress))
 			send(progress{findings: slices.Concat(now, []Finding{unfinished(c, "The check crashed.")}), done: true})
 		}
 	}()
-	soFar := func(more []Finding) {
+	tell := func(more []Finding) {
 		if ctx.Err() == nil {
 			now = slices.Concat(before, more)
 			send(progress{findings: now})
@@ -174,12 +177,10 @@ func work(ctx context.Context, c manifest.Check, ask asker, send func(progress))
 		}
 	}
 	for _, item := range c.Items {
-		findings := ask.look(ctx, item, soFar)
+		ask.look(ctx, item, tell)
 		if ctx.Err() != nil {
 			return
 		}
-		now = slices.Concat(before, findings)
-		send(progress{findings: now})
 		before = now
 	}
 	send(progress{findings: now, done: true})
@@ -215,35 +216,33 @@ func result(c manifest.Check, end progress) Result {
 	return r
 }
 
-// look returns everything wrong with one path. What it has found by a point it
-// may not get past goes to soFar, each time replacing the last.
-func look(ctx context.Context, item manifest.Item, home string, soFar func([]Finding)) []Finding {
-	held, ended := reach(ctx, item, home)
-	if held == nil {
-		return ended
+// look is the looker that asks this machine.
+func look(ctx context.Context, item manifest.Item, home string, tell func([]Finding)) {
+	if held := reach(ctx, item, home, tell); held != nil {
+		defer held.Close()
+		examine(ctx, item, held, tell)
 	}
-	defer held.Close()
-	return examine(ctx, item, held, soFar)
 }
 
 // reach holds what is at an item's path, if it is the kind of thing asked for.
-// Otherwise nothing is held, and the findings are all there is to say: none for
-// a path that is rightly absent.
-func reach(ctx context.Context, item manifest.Item, home string) (*localpath.Held, []Finding) {
-	end := func(code manifest.Code, says string) (*localpath.Held, []Finding) {
-		return nil, []Finding{found(item, code, says)}
+// Otherwise it holds nothing, having told why, or told nothing for a path that is
+// rightly absent.
+func reach(ctx context.Context, item manifest.Item, home string, tell func([]Finding)) *localpath.Held {
+	end := func(f Finding) *localpath.Held {
+		tell([]Finding{f})
+		return nil
 	}
 	path, pathErr := expand(item.Path, home)
 	within, withinErr := expand(item.LinksStayIn, home)
 	if err := errors.Join(pathErr, withinErr); err != nil {
-		return nil, []Finding{notTold(item, err)}
+		return end(notTold(item, err))
 	}
 	held, err := localpath.HoldName(ctx, path, within)
 	if err != nil {
 		if item.Absent && errors.Is(err, localpath.ErrMissing) {
-			return nil, nil
+			return nil
 		}
-		return nil, []Finding{unreached(item, err)}
+		return end(unreached(item, err))
 	}
 	keep := false
 	defer func() {
@@ -255,44 +254,44 @@ func reach(ctx context.Context, item manifest.Item, home string) (*localpath.Hel
 	isLink := held.Kind() == localpath.KindLink
 	switch {
 	case item.Absent:
-		return end(manifest.Present, "is there but should not be")
+		return end(found(item, manifest.Present, "is there but should not be"))
 	case isLink && item.NotALink:
-		return end(manifest.IsLink, "is a link")
+		return end(found(item, manifest.IsLink, "is a link"))
 	case !isLink && item.Type == manifest.Link:
-		return end(manifest.WrongType, "is not a link")
+		return end(found(item, manifest.WrongType, "is not a link"))
 	}
 	if item.Target != "" {
 		matches, matchErr := holdsTarget(held, item.Target, home)
 		if matchErr != nil {
-			return nil, []Finding{notTold(item, matchErr)}
+			return end(notTold(item, matchErr))
 		}
 		if !matches {
-			return end(manifest.WrongTarget, "does not hold the expected target")
+			return end(found(item, manifest.WrongTarget, "does not hold the expected target"))
 		}
 	}
 	if isLink {
 		if err = held.Follow(ctx); err != nil {
-			return nil, []Finding{unreached(item, err)}
+			return end(unreached(item, err))
 		}
 	}
 	switch {
 	case item.Type == manifest.File && held.Kind() != localpath.KindFile:
-		return end(manifest.WrongType, "is not a file")
+		return end(found(item, manifest.WrongType, "is not a file"))
 	case item.Type == manifest.Directory && held.Kind() != localpath.KindDirectory:
-		return end(manifest.WrongType, "is not a directory")
+		return end(found(item, manifest.WrongType, "is not a directory"))
 	}
 	keep = true
-	return held, nil
+	return held
 }
 
 // examine answers every question asked of what was reached, each on its own, so
-// that a mild finding never hides a severe one. Each answer goes to soFar at
-// once, because the next question may never be answered.
-func examine(ctx context.Context, item manifest.Item, held *localpath.Held, soFar func([]Finding)) []Finding {
+// that a mild finding never hides a severe one. Each answer is told at once,
+// because the next question may never be answered.
+func examine(ctx context.Context, item manifest.Item, held *localpath.Held, tell func([]Finding)) {
 	var all []Finding
 	add := func(f Finding) {
 		all = append(all, f)
-		soFar(all)
+		tell(all)
 	}
 	if item.Executable {
 		if executable, err := held.Executable(); err != nil {
@@ -315,7 +314,7 @@ func examine(ctx context.Context, item manifest.Item, held *localpath.Held, soFa
 	}
 	if item.LinksStayIn != "" {
 		count, err := held.Leaving(ctx, func(count int) {
-			soFar(slices.Concat(all, []Finding{found(item, manifest.LinkLeaves, leaves(count, true))}))
+			tell(slices.Concat(all, []Finding{found(item, manifest.LinkLeaves, leaves(count, true))}))
 		})
 		if count > 0 {
 			add(found(item, manifest.LinkLeaves, leaves(count, err != nil)))
@@ -324,7 +323,6 @@ func examine(ctx context.Context, item manifest.Item, held *localpath.Held, soFa
 			add(found(item, manifest.CouldNotTell, "could not be checked in full: "+reason(err)))
 		}
 	}
-	return all
 }
 
 func found(item manifest.Item, code manifest.Code, says string) Finding {

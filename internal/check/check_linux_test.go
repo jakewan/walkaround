@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jakewan/walkaround/internal/manifest"
@@ -34,7 +35,7 @@ func TestLookTellsOfEachFindingAsItIsMade(t *testing.T) {
 		}
 		return all
 	}
-	last := look(t.Context(), i, "", func(found []Finding) { told = append(told, says(found)) })
+	look(t.Context(), i, "", func(found []Finding) { told = append(told, says(found)) })
 	want := [][]string{
 		{mode},
 		{mode, "has at least 1 link that leads outside the folder it must stay in"},
@@ -43,9 +44,6 @@ func TestLookTellsOfEachFindingAsItIsMade(t *testing.T) {
 	}
 	if !slices.EqualFunc(told, want, slices.Equal) {
 		t.Errorf("told %q, want %q", told, want)
-	}
-	if got := says(last); !slices.Equal(got, []string{mode, "has 2 links that lead outside the folder they must stay in"}) {
-		t.Errorf("ended with %q", got)
 	}
 }
 
@@ -62,7 +60,7 @@ func TestATargetIsOnlyNeededForALink(t *testing.T) {
 		filepath.Join(dir, "link"):   manifest.CouldNotTell,
 	} {
 		i := manifest.Item{Path: path, Type: manifest.Link, Target: "~/marker"}
-		if got := look(t.Context(), i, "", nil); len(got) != 1 || got[0].Code != want {
+		if got := lookOnce(t, i, ""); len(got) != 1 || got[0].Code != want {
 			t.Errorf("an item at %s: %+v, want %s", filepath.Base(path), got, want)
 		}
 		met, err := holds(t.Context(), manifest.Condition{Path: path, Target: "~/marker"}, "")
@@ -70,4 +68,51 @@ func TestATargetIsOnlyNeededForALink(t *testing.T) {
 			t.Errorf("a condition on %s: %v, %v", filepath.Base(path), met, err)
 		}
 	}
+}
+
+// Time can run out during the cleanup that ends an item, so what ended it is told
+// before that: while something under dir is still open.
+func TestLookTellsWhatEndsAnItemBeforeCleaningUp(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for want, i := range map[manifest.Code]manifest.Item{
+		manifest.Present:     {Path: link, Absent: true},
+		manifest.IsLink:      {Path: link, NotALink: true},
+		manifest.WrongTarget: {Path: link, Type: manifest.Link, Target: "/elsewhere"},
+		manifest.WrongType:   {Path: link, Type: manifest.File},
+		// The target needs a home directory, and there is none.
+		manifest.CouldNotTell: {Path: link, Type: manifest.Link, Target: "~/a"},
+	} {
+		var told []manifest.Code
+		look(t.Context(), i, "", func(found []Finding) {
+			if !holdsOpen(t, dir) {
+				t.Errorf("%s was told after cleaning up", want)
+			}
+			for _, f := range found {
+				told = append(told, f.Code)
+			}
+		})
+		if !slices.Equal(told, []manifest.Code{want}) {
+			t.Errorf("told %q, want %q", told, want)
+		}
+	}
+	if holdsOpen(t, dir) {
+		t.Error("something was left open")
+	}
+}
+
+func holdsOpen(t *testing.T, dir string) bool {
+	t.Helper()
+	const open = "/proc/self/fd"
+	entries, err := os.ReadDir(open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		to, readErr := os.Readlink(filepath.Join(open, e.Name()))
+		return readErr == nil && strings.HasPrefix(to, dir)
+	})
 }

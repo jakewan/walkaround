@@ -27,14 +27,13 @@ func TestRunAnswersForEveryCheck(t *testing.T) {
 	}
 	release := make(chan struct{})
 	defer close(release)
-	look := func(_ context.Context, i manifest.Item, _ func([]Finding)) []Finding {
+	look := func(_ context.Context, i manifest.Item, tell func([]Finding)) {
 		switch i.Path {
 		case "/hang":
 			<-release
 		case "/crash":
 			panic("hunter2")
 		}
-		return nil
 	}
 
 	start := time.Now()
@@ -74,7 +73,7 @@ func TestRunKeepsWhatItFoundBeforeStopping(t *testing.T) {
 			first.Outcomes[manifest.CouldNotTell] = manifest.Outcome{Severity: manifest.Warn, Remedy: "Look."}
 			release := make(chan struct{})
 			defer close(release)
-			look := func(ctx context.Context, i manifest.Item, _ func([]Finding)) []Finding {
+			look := func(ctx context.Context, i manifest.Item, tell func([]Finding)) {
 				switch i.Path {
 				case "/hang":
 					<-release
@@ -83,9 +82,10 @@ func TestRunKeepsWhatItFoundBeforeStopping(t *testing.T) {
 				case "/slow":
 					// As a real lookup does, it stops when told to.
 					<-ctx.Done()
-					return []Finding{{Code: manifest.CouldNotTell, Subject: i.Path, Outcome: i.Outcomes[manifest.CouldNotTell]}}
+					tell([]Finding{{Code: manifest.CouldNotTell, Subject: i.Path, Outcome: i.Outcomes[manifest.CouldNotTell]}})
+					return
 				}
-				return []Finding{{Code: manifest.Missing, Subject: i.Path, Outcome: i.Outcomes[manifest.Missing]}}
+				tell([]Finding{{Code: manifest.Missing, Subject: i.Path, Outcome: i.Outcomes[manifest.Missing]}})
 			}
 			results := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{first, second}}}, 50*time.Millisecond, asker{look: look})
 			r := results[0]
@@ -104,18 +104,18 @@ func TestRunKeepsWhatAnItemFoundSoFar(t *testing.T) {
 			first, second := item("/gone", manifest.Info), item(path, manifest.Warn)
 			release := make(chan struct{})
 			defer close(release)
-			look := func(_ context.Context, i manifest.Item, soFar func([]Finding)) []Finding {
+			look := func(_ context.Context, i manifest.Item, tell func([]Finding)) {
 				if i.Path == "/gone" {
-					return []Finding{{Code: manifest.Missing, Outcome: i.Outcomes[manifest.Missing]}}
+					tell([]Finding{{Code: manifest.Missing, Outcome: i.Outcomes[manifest.Missing]}})
+					return
 				}
 				for _, says := range []string{"1", "2"} {
-					soFar([]Finding{{Code: manifest.LinkLeaves, Says: says, Outcome: manifest.Outcome{Severity: manifest.Fail}}})
+					tell([]Finding{{Code: manifest.LinkLeaves, Says: says, Outcome: manifest.Outcome{Severity: manifest.Fail}}})
 				}
 				if path == "/crash" {
 					panic("hunter2")
 				}
 				<-release
-				return nil
 			}
 			results := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{first, second}}}, 50*time.Millisecond, asker{look: look})
 			f := results[0].Findings
@@ -131,18 +131,15 @@ func TestRunKeepsWhatAnItemFoundSoFar(t *testing.T) {
 func TestRunNeverLosesWhatItWasTold(t *testing.T) {
 	for range 300 {
 		told := make(chan int, 1)
-		look := func(ctx context.Context, _ manifest.Item, soFar func([]Finding)) []Finding {
+		look := func(ctx context.Context, _ manifest.Item, tell func([]Finding)) {
 			last := 0
-			var all []Finding
 			for n := 1; ctx.Err() == nil; n++ {
-				all = []Finding{{Code: manifest.LinkLeaves, Says: strconv.Itoa(n)}}
-				soFar(all)
+				tell([]Finding{{Code: manifest.LinkLeaves, Says: strconv.Itoa(n)}})
 				if ctx.Err() == nil {
 					last = n
 				}
 			}
 			told <- last
-			return all
 		}
 		r := runEach(t.Context(), []manifest.Check{{Name: "one", Items: []manifest.Item{item("/a", manifest.Warn)}}}, time.Millisecond, asker{look: look})[0]
 		last, kept := <-told, 0
@@ -163,15 +160,14 @@ func TestRunNeverLosesWhatItWasTold(t *testing.T) {
 func TestRunTellsStoppingFromNotBeingAbleToTell(t *testing.T) {
 	for range 50 {
 		ctx, stop := context.WithCancel(t.Context())
-		look := func(ctx context.Context, i manifest.Item, soFar func([]Finding)) []Finding {
+		look := func(ctx context.Context, i manifest.Item, tell func([]Finding)) {
 			all := []Finding{{Code: manifest.CouldNotTell, Subject: i.Path, Says: "real"}}
-			soFar(all)
+			tell(all)
 			// Stopping it here, not by a time limit, fixes the order.
 			stop()
 			<-ctx.Done()
 			all = append(all, Finding{Code: manifest.CouldNotTell, Subject: i.Path, Says: "stopped"})
-			soFar(all)
-			return all
+			tell(all)
 		}
 		r := runEach(ctx, []manifest.Check{{Name: "one", Items: []manifest.Item{item("/a", manifest.Warn)}}}, limit, asker{look: look})[0]
 		if len(r.Findings) != 2 || r.Findings[0].Says != "real" || r.Findings[1].Subject != "" {
@@ -185,7 +181,7 @@ func TestRunAnswersForAConditionItCannotSettle(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	ask := asker{
-		look: func(context.Context, manifest.Item, func([]Finding)) []Finding { return nil },
+		look: func(context.Context, manifest.Item, func([]Finding)) {},
 		holds: func(_ context.Context, when manifest.Condition) (bool, error) {
 			switch when.Path {
 			case "/hang":
@@ -221,7 +217,7 @@ func TestRunHandlesMoreChecksThanItRunsAtOnce(t *testing.T) {
 	for i := range checks {
 		checks[i] = manifest.Check{Name: strings.Repeat("x", i+1), Items: []manifest.Item{item("/fine", manifest.Fail)}}
 	}
-	for i, r := range runEach(t.Context(), checks, limit, asker{look: func(context.Context, manifest.Item, func([]Finding)) []Finding { return nil }}) {
+	for i, r := range runEach(t.Context(), checks, limit, asker{look: func(context.Context, manifest.Item, func([]Finding)) {}}) {
 		if r.Name != checks[i].Name || r.State != OK {
 			t.Errorf("result %d is %+v", i, r)
 		}
@@ -241,9 +237,17 @@ func TestResultPutsAProblemAboveNotKnowing(t *testing.T) {
 func TestLookWithoutAHome(t *testing.T) {
 	for _, home := range []string{"", "relative"} {
 		i := item("~/a", manifest.Warn)
-		found := look(t.Context(), i, home, nil)
+		found := lookOnce(t, i, home)
 		if len(found) != 1 || found[0].Code != manifest.CouldNotTell || found[0].Subject != "~/a" {
 			t.Errorf("home %q: %+v", home, found)
 		}
 	}
+}
+
+// lookOnce returns the last that look tells.
+func lookOnce(t *testing.T, i manifest.Item, home string) []Finding {
+	t.Helper()
+	var last []Finding
+	look(t.Context(), i, home, func(found []Finding) { last = found })
+	return last
 }
